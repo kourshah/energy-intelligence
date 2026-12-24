@@ -1,4 +1,4 @@
-"""Ask the Q&A agent. Run: python -m energy.ask "your question" """
+"""Ask a question. The Supervisor chooses the agent. Run: python -m energy.ask "your question" """
 
 import sys
 
@@ -6,15 +6,18 @@ import openai
 from chromadb.errors import NotFoundError
 
 from energy.ai_service import SetupError, choose_service, explain, make_client
-from energy.qa_agent import QAAgent
+from energy.chart_agent import TableSource
 from energy.search import Searcher
+from energy.supervisor import Supervisor
+
+AGENT_NAMES = {"qa": "Q&A", "summarize": "Summarize", "compare": "Compare", "chart": "Chart"}
 
 
-def start_agent() -> QAAgent | None:
-    """Return the agent, or print what is missing."""
+def start_supervisor() -> Supervisor | None:
+    """Return the Supervisor, or print what is missing."""
     try:
         service = choose_service()
-        return QAAgent(Searcher(), make_client(service), service)
+        return Supervisor(Searcher(), make_client(service), service)
     except SetupError as error:
         print(error)
         return None
@@ -29,21 +32,25 @@ def main() -> int:
     if not question.strip():
         print('Type a question, like this: python -m energy.ask "Why is demand growing?"')
         return 1
-    agent = start_agent()
-    if agent is None:
+    supervisor = start_supervisor()
+    if supervisor is None:
         return 1
     try:
-        answer, sources = agent.ask(question)
+        agent, reply = supervisor.ask(question)
     except openai.OpenAIError as error:
-        print(explain(error, agent.service))
+        print(explain(error, supervisor.service))
         return 1
 
-    print(f"\n{answer}")
-    if sources:
+    print(f"\n({AGENT_NAMES[agent]} agent)\n{reply.text}")
+    if reply.chart:
+        print(f"\nThe chart is saved here:\n{reply.chart}")
+    if reply.sources:
         print("\nSources:")
-    for number, piece in enumerate(sources, start=1):
-        print(f"[{number}] {piece.title}, page {piece.page}")
-        print(f"    {piece.link}")
+    for number, source in enumerate(reply.sources, start=1):
+        print(f"[{number}] {source.title}, page {source.page}")
+        print(f"    {source.link}")
+        if isinstance(source, TableSource):
+            print(f'    Numbers: sheet "{source.sheet}" in {source.excel_link}')
     return 0
 
 

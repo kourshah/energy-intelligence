@@ -5,10 +5,13 @@ from dataclasses import dataclass, field
 
 import openai
 from dotenv import load_dotenv
+from pydantic import BaseModel, ValidationError
 
 from energy.documents import DATA_DIR
 
 KEY_FILE = DATA_DIR.parent / ".env"
+# A limit on the answer (and the model's thinking), so one question cannot cost much.
+MAX_OUTPUT_TOKENS = 3000
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,27 @@ def make_client(service: Service) -> openai.OpenAI:
         )
     # If the service is busy, the client waits a little and tries again.
     return openai.OpenAI(api_key=key, base_url=service.url, max_retries=4)
+
+
+def ask_ai[T: BaseModel](
+    client: openai.OpenAI, service: Service, instructions: str, prompt: str, shape: type[T]
+) -> T | None:
+    """Ask the AI for an answer in this shape. Return None if the answer was cut off."""
+    try:
+        response = client.chat.completions.parse(
+            model=service.model,
+            messages=[
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": prompt},
+            ],
+            response_format=shape,
+            reasoning_effort="low",
+            max_completion_tokens=MAX_OUTPUT_TOKENS,
+            **service.options,
+        )
+    except (openai.LengthFinishReasonError, ValidationError):
+        return None
+    return response.choices[0].message.parsed
 
 
 def explain(error: openai.OpenAIError, service: Service) -> str:

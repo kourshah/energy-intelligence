@@ -7,9 +7,11 @@ import openai
 import pytest
 
 from energy import ai_service
-from energy.ai_service import SERVICES, SetupError, choose_service, explain, make_client
+from energy.ai_service import SERVICES, SetupError, choose_service, explain
+from energy.ai_service import make_client as make_real_client
 from energy.check_answers import find_mistakes
-from energy.qa_agent import NO_ANSWER, NOT_CHECKED, Draft, QAAgent, find_problems, get_numbers
+from energy.qa_agent import QAAgent
+from energy.report_agent import NO_ANSWER, NOT_CHECKED, Draft, Reply, find_problems, get_numbers
 from energy.questions import ask
 from energy.read_pdfs import Piece
 from energy.search import Result
@@ -30,7 +32,7 @@ PIECES = [
 
 
 class FakeSearcher:
-    def search(self, question, limit):
+    def search(self, question, limit, files=None):
         return [Result(piece, "keyword") for piece in PIECES]
 
     def add_main_forecast(self, question, pieces):
@@ -43,24 +45,9 @@ def draft(*statements, answered=True):
 
 
 @pytest.fixture
-def make_agent():
-    """Make an agent whose AI gives these replies, one after the other."""
-
+def make_agent(make_client):
     def make(*replies):
-        replies = list(replies)
-        requests = []
-
-        def reply(request):
-            requests.append(json.loads(request.content))
-            message = {"role": "assistant", "content": replies.pop(0)}
-            return httpx.Response(200, json={
-                "id": "r", "object": "chat.completion", "created": 0, "model": "test",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-            })
-
-        client = openai.OpenAI(
-            api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(reply))
-        )
+        client, requests = make_client(*replies)
         return QAAgent(FakeSearcher(), client, SERVICES["gemini"]), requests
 
     return make
@@ -70,10 +57,10 @@ def test_answer_shows_its_pages(make_agent):
     agent, requests = make_agent(
         draft(("Batteries add 2,500 MW.", [2]), ("Demand grows 65 per cent.", [1, 3]))
     )
-    answer, sources = agent.ask("What is planned?")
+    reply = agent.ask("What is planned?")
     # Sources 1 and 3 are the same page, so the reader sees one number for them.
-    assert answer == "Batteries add 2,500 MW. [1]\nDemand grows 65 per cent. [2]"
-    assert [piece.page for piece in sources] == [8, 3]
+    assert reply.text == "Batteries add 2,500 MW. [1]\nDemand grows 65 per cent. [2]"
+    assert [piece.page for piece in reply.sources] == [8, 3]
     assert len(requests) == 1
     assert "[Source 2] Outlook 2026, page 8" in requests[0]["messages"][1]["content"]
 
@@ -82,8 +69,8 @@ def test_wrong_number_is_sent_back_once(make_agent):
     agent, requests = make_agent(
         draft(("Demand grows 70 per cent.", [1])), draft(("Demand grows 65 per cent.", [1]))
     )
-    answer, _ = agent.ask("How much does demand grow?")
-    assert answer == "Demand grows 65 per cent. [1]"
+    reply = agent.ask("How much does demand grow?")
+    assert reply.text == "Demand grows 65 per cent. [1]"
     assert "70 is not in the sources" in requests[1]["messages"][1]["content"]
 
 
@@ -97,9 +84,9 @@ def test_wrong_number_is_sent_back_once(make_agent):
 ])
 def test_answer_that_stays_wrong_is_not_shown(make_agent, bad):
     agent, requests = make_agent(bad, bad)
-    answer, sources = agent.ask("How much does demand grow?")
-    assert answer == NOT_CHECKED
-    assert [piece.page for piece in sources] == [3, 8]
+    reply = agent.ask("How much does demand grow?")
+    assert reply.text == NOT_CHECKED
+    assert [piece.page for piece in reply.sources] == [3, 8]
     assert len(requests) == 2
 
 
@@ -116,12 +103,12 @@ def test_scenario_must_be_named_next_to_its_numbers():
 
 def test_agent_says_when_there_is_no_answer(make_agent):
     agent, _ = make_agent(draft(answered=False))
-    assert agent.ask("What is the capital of France?") == (NO_ANSWER, [])
+    assert agent.ask("What is the capital of France?") == Reply(NO_ANSWER)
 
 
 def test_empty_question_costs_nothing(make_agent):
     agent, requests = make_agent()
-    assert agent.ask("  ")[1] == []
+    assert agent.ask("  ").sources == []
     assert requests == []
 
 
@@ -177,7 +164,7 @@ def no_key_file(monkeypatch, tmp_path):
 def test_one_line_in_env_changes_the_service(no_key_file, choice, address):
     no_key_file.write_text(f"AI_SERVICE={choice}\nGEMINI_API_KEY=g\nOPENAI_API_KEY=o\n")
     service = choose_service()
-    client = make_client(service)
+    client = make_real_client(service)
     assert address in str(client.base_url)
     assert client.api_key == choice[0]
 
@@ -187,4 +174,4 @@ def test_missing_settings_are_explained(no_key_file):
         choose_service()
     no_key_file.write_text("AI_SERVICE=gemini\nGEMINI_API_KEY=\n")
     with pytest.raises(SetupError, match="GEMINI_API_KEY"):
-        make_client(choose_service())
+        make_real_client(choose_service())

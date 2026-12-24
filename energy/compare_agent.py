@@ -1,0 +1,128 @@
+"""The Compare agent: how the reports of different years differ, or how two things differ."""
+
+import re
+
+from energy.documents import REPORT_YEARS, REPORTS, Document
+from energy.read_pdfs import Piece
+from energy.report_agent import Draft, ReportAgent
+from energy.summarize_agent import missing_year
+
+# Each year gets the same number of pieces, so no year is left out.
+PIECES_PER_YEAR = 6
+# The summary of a report often says what changed since the last one, so it gets extra places.
+SUMMARY_PIECES_PER_YEAR = 2
+PIECES_FOR_THINGS = 12
+
+# These words say that reports are compared, and not two things such as wind and solar.
+OVER_TIME = re.compile(
+    r"\b(chang\w*|trends?|over time|outlooks?|apos?|reports?|plans?|years?|previous|since)\b"
+)
+# Words about comparing do not help the search, so they are taken out.
+COMPARE_WORDS = re.compile(
+    r"\b(compare[ds]?|comparing|comparison|differen\w+|differ|versus|vs|chang\w*|between|from|"
+    r"to|over time|trends?|since|previous|last|years?|"
+    r"what|how|did|does|do|is|are|was|were|has|have|the|a|in|of|on|and|with|me|show|tell|ontario|"
+    r"ieso|new|newest|latest|two|three|all|main|things?|energy plan|energy for generations|"
+    r"(?:annual |planning |reliability )*(?:outlooks?|apos?)|reports?|20(?:24|25|26))\b"
+)
+
+
+def choose_groups(question: str) -> dict[str, list[Document]]:
+    """Return the reports to compare, by year. Empty means: compare things, not reports."""
+    text = question.lower()
+    years = sorted({y for y in REPORT_YEARS if re.search(rf"\b{y}\b", text)})
+    if not years and not OVER_TIME.search(text):
+        return {}
+    series = {"reliability"} if "reliability outlook" in text else {"outlook", "demand"}
+    available = sorted({d.year for d in REPORTS.values() if d.series in series})
+    plan = bool(re.search(r"energy plan|energy for generations", text))
+    if plan:
+        years = years or available[-1:]
+    elif len(years) >= 2:  # "from 2024 to 2026" also needs 2025
+        years = [y for y in available if years[0] <= y <= years[-1]]
+    elif len(years) == 1:  # one year is compared with the report before it
+        older = [y for y in available if y < years[0]]
+        years = older[-1:] + years if older else available[:2]
+    elif re.search(r"\b(last|previous|latest two)\b", text):
+        years = available[-2:]
+    else:
+        years = available
+    groups = {
+        str(year): [d for d in REPORTS.values() if d.series in series and d.year == year]
+        for year in years
+    }
+    if plan:
+        groups["plan"] = [d for d in REPORTS.values() if d.series == "plan"]
+    return groups
+
+
+def find_wrong_years(draft: Draft, pieces: list[Piece]) -> list[str]:
+    """A statement about "the 2025 outlook" must have a 2025 report as a source."""
+    problems = []
+    for statement in draft.statements:
+        named = set(re.findall(r"\b(20\d\d) (?:\w+ ){0,2}(?:outlook|apo|report)", statement.text.lower()))
+        cited = {
+            str(REPORTS[pieces[n - 1].file_name].year)
+            for n in statement.sources
+            if pieces[n - 1].file_name in REPORTS
+        }
+        for year in sorted(named - cited):
+            if int(year) in REPORT_YEARS:
+                problems.append(f'Add a source from {year}, or remove {year}, in: "{statement.text}"')
+    return problems
+
+
+class CompareAgent(ReportAgent):
+    instructions = """
+Your job: compare.
+- If you compare reports from different years, write 1 or 2 statements for each report, oldest
+  first, and begin each one with the report's year, such as "2024 outlook:".
+- If you compare two things, write 1 or 2 statements for each thing, from the newest report.
+- Then write 1 to 3 statements on what is different and what stayed the same. Begin the first
+  one with "What changed:" or "Difference:", and give it sources from both sides.
+- Do not calculate the size of a difference. Give both numbers instead.
+- Compare the same scenario on both sides. If only one report has scenarios, compare its
+  reference scenario with the other report's forecast.
+- Do not give a reason for a change unless a source gives it.
+- Only say that a report leaves something out as "the pages I read do not mention it"."""
+
+    def find_pieces(self, question: str) -> tuple[list[Piece], str]:
+        if year := missing_year(question):
+            years = ", ".join(map(str, REPORT_YEARS))
+            return [], f"I do not have a report from {year}. I have reports from {years}."
+        topic = " ".join(COMPARE_WORDS.sub(" ", question.lower()).split()).strip(" ?.")
+        groups = choose_groups(question)
+        if not groups:
+            results = self.searcher.search(topic, limit=PIECES_FOR_THINGS)
+            pieces = [result.piece for result in results]
+            return self.searcher.add_main_forecast(topic, pieces), "Compare the two things."
+
+        pieces = []
+        for documents in groups.values():
+            summary = self.read_summary(documents[0])
+            if not topic:  # "What changed since the last outlook?"
+                pieces += summary
+                continue
+            files = {document.file_name for document in documents}
+            results = self.searcher.search(topic, limit=PIECES_PER_YEAR, files=files)
+            found = self.searcher.add_main_forecast(topic, [result.piece for result in results])
+            scores = self.searcher.reranker.score(topic, [piece.search_text for piece in summary])
+            best = sorted(zip(scores, summary), key=lambda pair: pair[0], reverse=True)
+            extra = [piece for _, piece in best[:SUMMARY_PIECES_PER_YEAR] if piece not in found]
+            pieces += extra + found
+        titles = "; ".join(d.title for documents in groups.values() for d in documents)
+        return pieces, f"Compare these reports: {titles}."
+
+    def find_more_problems(self, draft: Draft, pieces: list[Piece]) -> list[str]:
+        return find_wrong_years(draft, pieces)
+
+    def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
+        """Say which years were searched but gave nothing."""
+        def years(some: list[Piece]) -> set[int]:
+            return {REPORTS[p.file_name].year for p in some if p.file_name in REPORTS}
+
+        silent = years(pieces) - years(used)
+        if len(years(used)) != 1 or not silent or "outlook:" not in text:
+            return text
+        names = " and ".join(map(str, sorted(silent)))
+        return f"{text}\n(I found nothing to compare in the {names} pages I read.)"
