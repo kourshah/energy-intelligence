@@ -8,11 +8,11 @@ import pytest
 from energy import draw as draw_module
 from energy.ai_service import SERVICES
 from energy.chart_agent import CONTRACT_NOTE, NO_CHART, ChartAgent
-from energy.compare_agent import CompareAgent, choose_groups
+from energy.compare_agent import CompareAgent, choose_groups, find_wrong_years
 from energy.documents import EXCEL_FILES, REPORTS
 from energy.excel_tables import Table, read_sheet
 from energy.read_pdfs import Piece
-from energy.report_agent import NOT_CHECKED
+from energy.report_agent import NOT_CHECKED, Draft
 from energy.search import Result
 from energy.summarize_agent import SummarizeAgent, name_report
 from energy.supervisor import Supervisor, choose_by_words
@@ -159,6 +159,12 @@ def test_compare_needs_a_source_from_the_year_it_names(make_client):
     )
     assert reply.text == NOT_CHECKED
     assert "Add a source from 2026" in requests[1]["messages"][1]["content"]
+
+
+def test_a_newer_report_can_be_the_source_for_an_older_one():
+    piece = make_piece("ieso_apo_2026.pdf", 3, "This is higher than the 60 per cent in the 2024 APO.")
+    text = "2026 outlook: growth is higher than the 60 per cent in the 2024 outlook."
+    assert find_wrong_years(Draft.model_validate_json(draft((text, [1]))), [piece]) == []
 
 
 # --- Chart ---

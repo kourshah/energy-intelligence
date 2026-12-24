@@ -13,6 +13,8 @@ PIECES_PER_YEAR = 6
 SUMMARY_PIECES_PER_YEAR = 2
 PIECES_FOR_THINGS = 12
 
+# A report named by its year, such as "2025 outlook" or "2024 APO".
+NAMED_YEAR = re.compile(r"\b(20\d\d) (?:\w+ ){0,2}(?:outlook|apo|report)")
 # These words say that reports are compared, and not two things such as wind and solar.
 OVER_TIME = re.compile(
     r"\b(chang\w*|trends?|over time|outlooks?|apos?|reports?|plans?|years?|previous|since)\b"
@@ -57,15 +59,15 @@ def choose_groups(question: str) -> dict[str, list[Document]]:
 
 
 def find_wrong_years(draft: Draft, pieces: list[Piece]) -> list[str]:
-    """A statement about "the 2025 outlook" must have a 2025 report as a source."""
+    """A statement about "the 2025 outlook" must have a 2025 report as a source, or a newer
+    report that writes about the 2025 outlook itself."""
     problems = []
     for statement in draft.statements:
-        named = set(re.findall(r"\b(20\d\d) (?:\w+ ){0,2}(?:outlook|apo|report)", statement.text.lower()))
-        cited = {
-            str(REPORTS[pieces[n - 1].file_name].year)
-            for n in statement.sources
-            if pieces[n - 1].file_name in REPORTS
-        }
+        named = set(NAMED_YEAR.findall(statement.text.lower()))
+        sources = [pieces[n - 1] for n in statement.sources]
+        cited = {str(REPORTS[p.file_name].year) for p in sources if p.file_name in REPORTS}
+        for piece in sources:
+            cited |= set(NAMED_YEAR.findall(piece.text.lower()))
         for year in sorted(named - cited):
             if int(year) in REPORT_YEARS:
                 problems.append(f'Add a source from {year}, or remove {year}, in: "{statement.text}"')
@@ -122,7 +124,7 @@ Your job: compare.
             return {REPORTS[p.file_name].year for p in some if p.file_name in REPORTS}
 
         silent = years(pieces) - years(used)
-        if len(years(used)) != 1 or not silent or "outlook:" not in text:
+        if not silent or "outlook:" not in text:
             return text
         names = " and ".join(map(str, sorted(silent)))
         return f"{text}\n(I found nothing to compare in the {names} pages I read.)"
