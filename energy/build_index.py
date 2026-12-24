@@ -10,7 +10,10 @@ from chromadb.errors import NotFoundError
 from energy.documents import INDEX_DIR, PDFS
 from energy.read_pdfs import Piece, read_pdf
 
-COLLECTION = "energy_documents"
+# When the saved pieces change, the name gets a new number. Then an old index is not used by
+# mistake, and the program asks for a new one.
+COLLECTION = "energy_documents_2"
+OLD_COLLECTION = "energy_documents"
 UNFINISHED = "energy_documents_unfinished"
 BATCH = 100
 
@@ -46,12 +49,14 @@ def save_pieces(client, pieces: list[Piece]) -> None:
                     "title": piece.title,
                     "url": piece.url,
                     "page": piece.page,
+                    "section": piece.section,
                     "text": piece.text,
                 }
                 for piece in batch
             ],
         )
         print(f"  saved {start + len(batch)} of {len(pieces)} pieces")
+    delete_if_exists(client, OLD_COLLECTION)
     delete_if_exists(client, COLLECTION)
     collection.modify(name=COLLECTION)
 

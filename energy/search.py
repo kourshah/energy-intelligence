@@ -10,17 +10,25 @@ from rank_bm25 import BM25Okapi
 
 from energy.build_index import COLLECTION, open_database
 from energy.read_pdfs import Piece
+from energy.rerank import Reranker
 
 # How many results each search gives before the two lists are joined.
 CANDIDATES = 30
 # A lower value makes first place matter more. The usual value is 60, but then a page that
 # is first by keyword can lose to pages that are only average in both searches.
 RANK_CONSTANT = 5
+# The re-ranking model counts double, but the first search still has a say. Alone, the model
+# put the 2026 high-demand scenario far above the main 2026 forecast.
+RERANK_WEIGHT = 2
 
 COMMON_WORDS = set(
     "a an and are as at be by can did do does for from has have how in is it its many much "
     "of on or that the their there this to was were what when where which who why will with".split()
 )
+
+# Sections about one scenario, such as "2.3.2 High-Demand Scenario".
+OTHER_SCENARIO = re.compile(r"\b(High|Low)-Demand Scenario\b")
+MAIN_SCENARIO = re.compile(r"\bReference Scenario\b")
 
 
 @dataclass(frozen=True)
@@ -44,17 +52,28 @@ def get_keywords(text: str) -> list[str]:
     return keywords
 
 
-def join_rankings(rankings: list[list[str]]) -> list[str]:
+def join_rankings(rankings: list[list[str]], weights: list[int] | None = None) -> list[str]:
     """Join ranked lists (Reciprocal Rank Fusion). High places in both lists win."""
     scores = defaultdict(float)
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights or [1] * len(rankings)):
         for place, piece_id in enumerate(ranking, start=1):
-            scores[piece_id] += 1 / (RANK_CONSTANT + place)
+            scores[piece_id] += weight / (RANK_CONSTANT + place)
     return sorted(scores, key=scores.get, reverse=True)
 
 
+def named_reports(question: str, titles: set[str]) -> set[str]:
+    """If the question names a report by its year ("the 2026 outlook"), return only the reports
+    of that year. If not, return all reports.
+    """
+    if not re.search(r"\b(outlooks?|apos?)\b", question.lower()):
+        return titles
+    years = set(re.findall(r"\b20\d\d\b", question))
+    return {title for title in titles if years & set(title.replace(",", "").split())} or titles
+
+
 class Searcher:
-    def __init__(self, client=None):
+    def __init__(self, client=None, reranker=None):
+        self.reranker = reranker or Reranker()
         self.collection = (client or open_database()).get_collection(COLLECTION)
         saved = self.collection.get(include=["metadatas"])
         self.pieces = {
@@ -64,13 +83,17 @@ class Searcher:
         self.ids = list(self.pieces)
         self.words = [get_keywords(p.search_text) for p in self.pieces.values()]
         self.bm25 = BM25Okapi(self.words)
+        self.titles = {piece.title for piece in self.pieces.values()}
 
     def by_keyword(self, question: str) -> list[str]:
         keywords = get_keywords(question)
         scores = self.bm25.get_scores(keywords)
+        titles = named_reports(question, self.titles)
         # Keep only pieces that really contain one of the words.
         matches = [
-            i for i, words in enumerate(self.words) if not set(keywords).isdisjoint(words)
+            i
+            for i, words in enumerate(self.words)
+            if not set(keywords).isdisjoint(words) and self.pieces[self.ids[i]].title in titles
         ]
         matches.sort(key=lambda i: scores[i], reverse=True)
         return [self.ids[i] for i in matches[:CANDIDATES]]
@@ -79,17 +102,28 @@ class Searcher:
         found = self.collection.query(
             query_texts=[question],
             n_results=min(CANDIDATES, len(self.ids)),
+            where={"title": {"$in": sorted(named_reports(question, self.titles))}},
             include=[],
         )
         return found["ids"][0]
 
-    def search(self, question: str, limit: int = 5) -> list[Result]:
+    def rerank(self, question: str, piece_ids: list[str]) -> list[str]:
+        """Read every piece again with the re-ranking model, and improve the order."""
+        texts = [self.pieces[piece_id].search_text for piece_id in piece_ids]
+        scores = dict(zip(piece_ids, self.reranker.score(question, texts)))
+        model_order = sorted(piece_ids, key=scores.get, reverse=True)
+        return join_rankings([piece_ids, model_order], [1, RERANK_WEIGHT])
+
+    def search(self, question: str, limit: int = 5, rerank: bool = True) -> list[Result]:
         if not question.strip():
             return []
         keyword_ids = self.by_keyword(question)
         meaning_ids = self.by_meaning(question)
+        ranking = join_rankings([keyword_ids, meaning_ids])
+        if rerank:
+            ranking = self.rerank(question, ranking)
         results = []
-        for piece_id in join_rankings([keyword_ids, meaning_ids])[:limit]:
+        for piece_id in ranking[:limit]:
             found_by = []
             if piece_id in keyword_ids:
                 found_by.append("keyword")
@@ -97,6 +131,29 @@ class Searcher:
                 found_by.append("meaning")
             results.append(Result(self.pieces[piece_id], " + ".join(found_by)))
         return results
+
+    def add_main_forecast(self, question: str, pieces: list[Piece]) -> list[Piece]:
+        """Put the main forecast before a high or low scenario of the same report.
+
+        A scenario alone is misleading, because it looks like the only forecast.
+        """
+        complete = []
+        for piece in pieces:
+            if OTHER_SCENARIO.search(piece.section) and not any(
+                p.file_name == piece.file_name and MAIN_SCENARIO.search(p.section)
+                for p in complete
+            ):
+                main = [
+                    p
+                    for p in self.pieces.values()
+                    if p.file_name == piece.file_name and MAIN_SCENARIO.search(p.section)
+                ]
+                if main:
+                    scores = self.reranker.score(question, [p.search_text for p in main])
+                    complete.append(max(zip(scores, main), key=lambda pair: pair[0])[1])
+            if piece not in complete:
+                complete.append(piece)
+        return complete
 
 
 def main() -> int:
@@ -109,7 +166,7 @@ def main() -> int:
     try:
         searcher = Searcher()
     except NotFoundError:
-        print("There is no search index yet. Run this first: python -m energy.build_index")
+        print("The search index is missing or old. Run this first: python -m energy.build_index")
         return 1
 
     for number, result in enumerate(searcher.search(question), start=1):

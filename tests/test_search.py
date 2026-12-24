@@ -8,7 +8,7 @@ from energy import documents
 from energy.build_index import save_pieces
 from energy.download import download
 from energy.read_pdfs import OVERLAP, WORDS_PER_PIECE, read_pdf, split_words
-from energy.search import Searcher, get_keywords, join_rankings
+from energy.search import Searcher, get_keywords, join_rankings, named_reports
 
 PAGES = [
     "Battery storage projects will add 2,500 MW of capacity.",
@@ -18,14 +18,38 @@ PAGES = [
 ]
 
 
+class KeepOrder:
+    """A stand-in for the re-ranking model that changes nothing."""
+
+    def score(self, question, texts):
+        return [-place for place in range(len(texts))]
+
+
+WORDS = "More words make this part long enough to be a piece of its own in the search index. " * 2
+
+# Like the real 2026 outlook: the high-demand number is on the page after its heading.
+SCENARIO_PAGES = [
+    "2.3 Scenarios 2\n2.3.1 Reference Scenario 2\n2.3.2 High-Demand Scenario 2\n"
+    "2.3.3 Low-Demand Scenario 3",
+    f"2.3 Scenarios\n2.3.1 Reference Scenario\nDemand grows 65 per cent. {WORDS}\n"
+    f"1. Reference Scenario that is only an item in a list\n"
+    f"2.3.2 High-Demand Scenario\nMany new factories open. {WORDS}",
+    f"Demand grows to 297 TWh. {WORDS}\n2.3.3 Low-Demand Scenario\nDemand is low. {WORDS}",
+]
+
+
 @pytest.fixture
 def document(tmp_path, monkeypatch):
+    return make_document(tmp_path, monkeypatch, PAGES)
+
+
+def make_document(tmp_path, monkeypatch, pages):
     monkeypatch.setattr(documents, "DATA_DIR", tmp_path)
     document = documents.Document("test.pdf", "Test Outlook 2026", "https://example.com/t.pdf")
     document.path.parent.mkdir()
     pdf = FPDF()
     pdf.set_font("Helvetica", size=12)
-    for text in PAGES:
+    for text in pages:
         pdf.add_page()
         if text:
             pdf.multi_cell(0, 8, text)
@@ -39,7 +63,7 @@ def searcher(document, tmp_path):
     client = chromadb.PersistentClient(path=str(tmp_path / "index"))
     save_pieces(client, pieces)
     save_pieces(client, pieces)  # building twice must not make copies
-    return Searcher(client)
+    return Searcher(client, KeepOrder())
 
 
 def test_pages_keep_their_real_numbers(document):
@@ -49,13 +73,42 @@ def test_pages_keep_their_real_numbers(document):
     assert pieces[1].link == "https://example.com/t.pdf#page=3"
 
 
+def test_pieces_remember_their_heading_on_the_next_page(tmp_path, monkeypatch):
+    pieces, _ = read_pdf(make_document(tmp_path, monkeypatch, SCENARIO_PAGES))
+    assert [(piece.page, piece.section) for piece in pieces if piece.page > 1] == [
+        (2, "2.3 Scenarios > 2.3.1 Reference Scenario"),
+        (2, "2.3 Scenarios > 2.3.2 High-Demand Scenario"),
+        (3, "2.3 Scenarios > 2.3.2 High-Demand Scenario"),
+        (3, "2.3 Scenarios > 2.3.3 Low-Demand Scenario"),
+    ]
+
+
+def test_main_forecast_comes_before_a_scenario(tmp_path, monkeypatch):
+    pieces, _ = read_pdf(make_document(tmp_path, monkeypatch, SCENARIO_PAGES))
+    client = chromadb.PersistentClient(path=str(tmp_path / "index"))
+    save_pieces(client, pieces)
+    searcher = Searcher(client, KeepOrder())
+    high = next(piece for piece in pieces if "297" in piece.text)
+    reference = next(piece for piece in pieces if "65 per cent" in piece.text)
+    assert searcher.add_main_forecast("297 TWh", [high]) == [reference, high]
+    assert searcher.add_main_forecast("297 TWh", [high, reference]) == [reference, high]
+
+
+def test_year_of_an_outlook_chooses_the_reports():
+    titles = {"Annual Outlook 2025", "Annual Outlook 2026", "Reliability Outlook, December 2026"}
+    assert named_reports("Growth by 2050 in the 2025 outlook?", titles) == {"Annual Outlook 2025"}
+    assert len(named_reports("What does the 2026 outlook say?", titles)) == 2
+    assert named_reports("How many EVs in 2025?", titles) == titles
+    assert named_reports("What does the 2019 outlook say?", titles) == titles
+
+
 def test_split_keeps_every_word_and_overlaps():
     words = [str(n) for n in range(WORDS_PER_PIECE * 2)]
-    pieces = [piece.split() for piece in split_words(" ".join(words))]
+    pieces = [piece.split() for piece in split_words(words)]
     assert pieces[0][-OVERLAP:] == pieces[1][:OVERLAP]
     assert set(sum(pieces, [])) == set(words)
     assert all(len(piece) <= WORDS_PER_PIECE for piece in pieces)
-    assert split_words("") == []
+    assert split_words([]) == []
 
 
 def test_keywords_are_simple():
@@ -91,6 +144,17 @@ def test_result_says_how_it_was_found(searcher):
     assert result.piece.page == 4
     assert result.found_by == "keyword + meaning"
     assert searcher.search("  ") == []
+
+
+def test_reranking_puts_the_best_score_first(searcher):
+    class LikesCars:
+        def score(self, question, texts):
+            return ["electric cars" in text for text in texts]
+
+    question = "Pickering nuclear"
+    searcher.reranker = LikesCars()
+    assert searcher.search(question)[0].piece.page == 3
+    assert searcher.search(question, rerank=False)[0].piece.page == 4
 
 
 def test_web_page_is_not_saved_as_a_pdf(document, monkeypatch):
