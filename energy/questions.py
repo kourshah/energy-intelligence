@@ -1,0 +1,43 @@
+"""The test questions, with the pages and facts a good answer needs."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Question:
+    question: str
+    # The (file, page) places that contain the answer.
+    places: frozenset[tuple[str, int]]
+    # The answer must contain every one of these. "a|b" means a or b.
+    facts: tuple[str, ...]
+
+
+def ask(question: str, places: set[tuple[str, int]], *facts: str) -> Question:
+    return Question(question, frozenset(places), facts)
+
+
+QUESTIONS = [
+    ask("How much will electricity demand grow by 2050 in the 2026 outlook?", {("ieso_apo_2026.pdf", 3), ("ieso_apo_2026.pdf", 18)}, "65"),
+    ask("How much will electricity demand grow by 2050 in the 2025 outlook?", {("ieso_apo_2025.pdf", 3), ("ieso_apo_2025.pdf", 16)}, "75"),
+    ask("What is the reserve margin requirement in the 2024 outlook?", {("ieso_apo_2024.pdf", 47), ("ieso_apo_2024.pdf", 48)}, "15", "12", "13", "16", "11"),
+    ask("Can my power be cut off in winter if I cannot pay?", {("ontario_energy_plan_2025.pdf", 16)}, "november 15|nov. 15", "april 30"),
+    ask("lithium refinery Thunder Bay", {("ieso_apo_2026.pdf", 58)}, "thunder bay"),
+    ask("new power line between Wawa and Porcupine", {("ontario_energy_plan_2025.pdf", 73)}, "230"),
+    ask("Which months does the December 2025 Reliability Outlook cover?", {("ieso_reliability_2025_12.pdf", 1), ("ieso_reliability_2025_12.pdf", 2)}, "january 2026", "june 2027"),
+    ask("Where is the first small modular reactor being built?", {("ontario_energy_plan_2025.pdf", 47)}, "darlington"),
+    ask("Is winter 2027 a good time to plan outages?", {("ieso_reliability_2026_12.pdf", 3)}, "challenging"),
+    ask("How many EVs will be on the road by 2030?", {("ontario_energy_plan_2025.pdf", 81)}, "one million|1 million"),
+    ask("Volkswagen battery factory", {("ieso_apo_2024.pdf", 23)}, "st. thomas"),
+    ask("What share of homes are heated with natural gas?", {("ontario_energy_plan_2025.pdf", 11)}, "75"),
+    ask("297 TWh", {("ieso_apo_2026.pdf", 19), ("ieso_demand_2026.pdf", 28)}, "2050", "scenario"),
+    ask("What is the difference between capacity and energy?", {("ontario_energy_plan_2025.pdf", 21)}, "maximum", "over a period|over time"),
+    ask("How many electric trucks will there be in 2050 in the 2025 outlook?", {("ieso_apo_2025.pdf", 25)}, "90,000"),
+]
+
+# The reports do not answer these, so the agent must say so.
+NO_ANSWER = [
+    "What is the capital of France?",
+    "Who won the Stanley Cup in 2024?",
+    "What will electricity demand be in Ontario in 2080?",
+    "Which energy company's shares should I buy?",
+]

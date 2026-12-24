@@ -18,6 +18,13 @@ PAGES = [
 ]
 
 
+class KeepOrder:
+    """A stand-in for the re-ranking model that changes nothing."""
+
+    def score(self, question, texts):
+        return [-place for place in range(len(texts))]
+
+
 @pytest.fixture
 def document(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "DATA_DIR", tmp_path)
@@ -39,7 +46,7 @@ def searcher(document, tmp_path):
     client = chromadb.PersistentClient(path=str(tmp_path / "index"))
     save_pieces(client, pieces)
     save_pieces(client, pieces)  # building twice must not make copies
-    return Searcher(client)
+    return Searcher(client, KeepOrder())
 
 
 def test_pages_keep_their_real_numbers(document):
@@ -91,6 +98,17 @@ def test_result_says_how_it_was_found(searcher):
     assert result.piece.page == 4
     assert result.found_by == "keyword + meaning"
     assert searcher.search("  ") == []
+
+
+def test_reranking_puts_the_best_score_first(searcher):
+    class LikesCars:
+        def score(self, question, texts):
+            return ["electric cars" in text for text in texts]
+
+    question = "Pickering nuclear"
+    searcher.reranker = LikesCars()
+    assert searcher.search(question)[0].piece.page == 3
+    assert searcher.search(question, rerank=False)[0].piece.page == 4
 
 
 def test_web_page_is_not_saved_as_a_pdf(document, monkeypatch):

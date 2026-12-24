@@ -10,12 +10,16 @@ from rank_bm25 import BM25Okapi
 
 from energy.build_index import COLLECTION, open_database
 from energy.read_pdfs import Piece
+from energy.rerank import Reranker
 
 # How many results each search gives before the two lists are joined.
 CANDIDATES = 30
 # A lower value makes first place matter more. The usual value is 60, but then a page that
 # is first by keyword can lose to pages that are only average in both searches.
 RANK_CONSTANT = 5
+# The re-ranking model counts double, but the first search still has a say. Alone, the model
+# put the 2026 high-demand scenario far above the main 2026 forecast.
+RERANK_WEIGHT = 2
 
 COMMON_WORDS = set(
     "a an and are as at be by can did do does for from has have how in is it its many much "
@@ -44,17 +48,18 @@ def get_keywords(text: str) -> list[str]:
     return keywords
 
 
-def join_rankings(rankings: list[list[str]]) -> list[str]:
+def join_rankings(rankings: list[list[str]], weights: list[int] | None = None) -> list[str]:
     """Join ranked lists (Reciprocal Rank Fusion). High places in both lists win."""
     scores = defaultdict(float)
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights or [1] * len(rankings)):
         for place, piece_id in enumerate(ranking, start=1):
-            scores[piece_id] += 1 / (RANK_CONSTANT + place)
+            scores[piece_id] += weight / (RANK_CONSTANT + place)
     return sorted(scores, key=scores.get, reverse=True)
 
 
 class Searcher:
-    def __init__(self, client=None):
+    def __init__(self, client=None, reranker=None):
+        self.reranker = reranker or Reranker()
         self.collection = (client or open_database()).get_collection(COLLECTION)
         saved = self.collection.get(include=["metadatas"])
         self.pieces = {
@@ -83,13 +88,23 @@ class Searcher:
         )
         return found["ids"][0]
 
-    def search(self, question: str, limit: int = 5) -> list[Result]:
+    def rerank(self, question: str, piece_ids: list[str]) -> list[str]:
+        """Read every piece again with the re-ranking model, and improve the order."""
+        texts = [self.pieces[piece_id].search_text for piece_id in piece_ids]
+        scores = dict(zip(piece_ids, self.reranker.score(question, texts)))
+        model_order = sorted(piece_ids, key=scores.get, reverse=True)
+        return join_rankings([piece_ids, model_order], [1, RERANK_WEIGHT])
+
+    def search(self, question: str, limit: int = 5, rerank: bool = True) -> list[Result]:
         if not question.strip():
             return []
         keyword_ids = self.by_keyword(question)
         meaning_ids = self.by_meaning(question)
+        ranking = join_rankings([keyword_ids, meaning_ids])
+        if rerank:
+            ranking = self.rerank(question, ranking)
         results = []
-        for piece_id in join_rankings([keyword_ids, meaning_ids])[:limit]:
+        for piece_id in ranking[:limit]:
             found_by = []
             if piece_id in keyword_ids:
                 found_by.append("keyword")
