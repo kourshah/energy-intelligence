@@ -25,6 +25,9 @@ RERANK_WEIGHT = 2
 # re-ranking model finds it almost as good: at most this many points below the best piece.
 NEWEST_MARGIN = 3
 
+# A long section is not added as a whole.
+MOST_EXTRA_PIECES = 4
+
 COMMON_WORDS = set(
     "a an and are as at be by can did do does for from has have how in is it its many much "
     "of on or that the their there this to was were what when where which who why will with".split()
@@ -75,29 +78,49 @@ def named_reports(question: str, titles: set[str]) -> set[str]:
     return {title for title in titles if years & set(title.replace(",", "").split())} or titles
 
 
-def newest_first(ranking: list[Piece], scores: dict[str, float]) -> list[Piece]:
-    """Put good pieces of a newer report before those of the older reports it replaces.
+def look_for_reasons(question: str) -> str:
+    """Reports do not write "why". They write "driven by", so search for that.
 
-    The outlooks and their demand reports are one family. The Ontario plan has only one
-    edition, so its pieces keep their places.
+    "Why is electricity demand growing?" becomes "demand growth driven by".
+    """
+    pattern = r"\b(why (is|are|does|do|did|will|has|have)|(what (is|are) )?(the )?(main )?reasons?( for| why)?|why)\b"
+    topic, found = re.subn(pattern, " ", question, flags=re.IGNORECASE)
+    if not found:
+        return question
+    topic = re.sub(r"\bgrow(ing|s)?\b", "growth", topic.replace("?", " "))
+    # Every page is about electricity in Ontario, so these words do not help.
+    topic = re.sub(r"\b(electricity|(in )?ontario('s)?)\b", " ", topic, flags=re.IGNORECASE)
+    return " ".join(topic.split()) + " driven by"
+
+
+def newest_first(
+    ranking: list[Piece], scores: dict[str, float], by_year: bool = True, by_scenario: bool = True
+) -> list[Piece]:
+    """Put good pieces of a newer report before those of the older reports it replaces, and
+    good pieces about the main forecast before those about a high or low scenario.
+
+    The Ontario plan has only one edition, so its pieces keep their places.
     """
     ranking = list(ranking)
-    for family in ({"outlook", "demand"}, {"reliability"}):
-        places = [
-            i
-            for i, piece in enumerate(ranking)
-            if piece.file_name in REPORTS and REPORTS[piece.file_name].series in family
-        ]
-        if not places:
-            continue
-        members = [ranking[i] for i in places]
-        lowest = max(scores[piece.id] for piece in members) - NEWEST_MARGIN
-        # Sorting keeps the old order for pieces of the same year.
-        members.sort(
-            key=lambda p: -REPORTS[p.file_name].year if scores[p.id] >= lowest else 0
-        )
-        for i, piece in zip(places, members):
-            ranking[i] = piece
+    places = [
+        i
+        for i, piece in enumerate(ranking)
+        if piece.file_name in REPORTS and REPORTS[piece.file_name].series != "plan"
+    ]
+    if not places:
+        return ranking
+    members = [ranking[i] for i in places]
+    lowest = max(scores[piece.id] for piece in members) - NEWEST_MARGIN
+
+    def order(piece: Piece) -> tuple[int, bool]:
+        if scores[piece.id] < lowest:
+            return (1, False)
+        year = REPORTS[piece.file_name].year if by_year else 0
+        return (-year, by_scenario and bool(OTHER_SCENARIO.search(piece.section)))
+
+    members.sort(key=order)  # equal pieces keep their old order
+    for i, piece in zip(places, members):
+        ranking[i] = piece
     return ranking
 
 
@@ -152,9 +175,12 @@ class Searcher:
         scores = dict(zip(piece_ids, self.reranker.score(question, texts)))
         model_order = sorted(piece_ids, key=scores.get, reverse=True)
         ranking = join_rankings([piece_ids, model_order], [1, RERANK_WEIGHT])
-        if any(str(year) in question for year in REPORT_YEARS):
-            return ranking
-        pieces = newest_first([self.pieces[piece_id] for piece_id in ranking], scores)
+        pieces = newest_first(
+            [self.pieces[piece_id] for piece_id in ranking],
+            scores,
+            by_year=not any(str(year) in question for year in REPORT_YEARS),
+            by_scenario=not re.search(r"\b(scenarios?|high|low)\b", question.lower()),
+        )
         return [piece.id for piece in pieces]
 
     def search(
@@ -167,6 +193,7 @@ class Searcher:
         """Find the best pieces. With files, look only in those reports."""
         if not question.strip():
             return []
+        question = look_for_reasons(question)
         keyword_ids = self.by_keyword(question, files)
         meaning_ids = self.by_meaning(question, files)
         ranking = join_rankings([keyword_ids, meaning_ids])
@@ -181,6 +208,20 @@ class Searcher:
                 found_by.append("meaning")
             results.append(Result(self.pieces[piece_id], " + ".join(found_by)))
         return results
+
+    def add_rest_of_section(self, pieces: list[Piece]) -> list[Piece]:
+        """Add the other pieces of the section the best piece is in.
+
+        The numbers of a section are often at its end, on the next page.
+        """
+        best = pieces[0]
+        rest = [
+            piece
+            for piece in self.pieces.values()
+            if best.section and piece.section == best.section
+            and piece.file_name == best.file_name and piece not in pieces
+        ]
+        return [best, *rest[:MOST_EXTRA_PIECES], *pieces[1:]]
 
     def add_main_forecast(self, question: str, pieces: list[Piece]) -> list[Piece]:
         """Put the main forecast before a high or low scenario of the same report.

@@ -37,7 +37,9 @@ A chatbot that answers questions from public Ontario energy reports, and shows t
 4. **Join:** pieces that rank high in both searches come first (Reciprocal Rank Fusion).
 5. **Re-rank:** a small free model reads the question and each piece together, and improves the order. It also runs on your computer.
 
-If the question names no year, good pieces from the newest report come before older ones.
+Two rules then change the order. If the question names no year, good pieces from the newest IESO report come before older ones. If it names no scenario, good pieces about the main forecast come before the high and low scenarios.
+
+The reports do not write "why". They write "driven by". So "Why is demand growing?" is searched as "demand growth driven by".
 
 ## How the Supervisor works
 
@@ -54,12 +56,12 @@ find    ->  write  ->  check  ->  answer with document and page
 ```
 
 - **Find** is different for each agent:
-  - Q&A reads the best 8 pieces.
+  - Q&A reads the best 8 pieces. If the question names no year, it also reads the best 5 pieces of the 2026 reports.
   - Summarize reads the pages where a report gives its main points, or the best 14 pieces about one topic.
   - Compare reads the same number of best pieces from each year, so no year is left out.
 - If a piece is about a high or low scenario, the main forecast of that report is added before it.
 - **Write** asks an AI model (Google Gemini or OpenAI) to answer using only those pieces.
-- **Check** is normal code, not AI. Every statement must name a real source, and every number must be in that source or in the question, and numbers from one scenario must say so. If the second try also fails, the agent shows the pages and no answer.
+- **Check** is normal code, not AI. Every statement must name a real source, and every number must be in that source or in the question, and numbers from one scenario must say so. A statement cannot name a scenario that its source does not name. If the second try also fails, the agent shows the pages and no answer.
 - Compare has one more check: a statement about the 2026 outlook must have a 2026 source.
 - If the reports do not have the answer, the agent is told to say so.
 
@@ -156,11 +158,11 @@ Measured with 15 real questions (`python -m energy.check_search`):
 
 | The right page is | Before | After |
 |---|---|---|
-| first | 7 | **9** |
+| first | 8 | 8 |
 | in the top 5 | 14 | **15** |
 | in the top 8, which the agent reads | 14 | **15** |
 
-It is not better for every question. For "How much will electricity demand grow by 2050 in the 2026 outlook?", the right page fell from place 2 to 5. The settings were chosen using these same 15 questions, so new questions may do a little worse.
+It is not better for every question. For "How much will electricity demand grow by 2050 in the 2025 outlook?", the right page fell from place 1 to 3. The settings were chosen using these same 15 questions, so new questions may do a little worse.
 
 ## Limits
 

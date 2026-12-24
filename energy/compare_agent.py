@@ -74,12 +74,23 @@ def find_wrong_years(draft: Draft, pieces: list[Piece]) -> list[str]:
     return problems
 
 
+def unused_years(used: list[Piece], pieces: list[Piece]) -> list[int]:
+    """The years of the outlooks that were read but are not in the answer."""
+    def years(some: list[Piece]) -> set[int]:
+        reports = [REPORTS[piece.file_name] for piece in some if piece.file_name in REPORTS]
+        return {report.year for report in reports if report.series != "plan"}
+
+    return sorted(years(pieces) - years(used))
+
+
 class CompareAgent(ReportAgent):
     instructions = """
 Your job: compare.
 - If you compare reports from different years, write 1 or 2 statements for each report, oldest
   first, and begin each one with the report's year, such as "2024 outlook:".
 - If you compare two things, write 1 or 2 statements for each thing, from the newest report.
+- If the question asks for reasons or drivers, name the drivers each report gives. Do not leave
+  out a big one, such as data centres or electric vehicles, that only one report stresses.
 - Then write 1 to 3 statements on what is different and what stayed the same. Begin the first
   one with "What changed:" or "Difference:", and give it sources from both sides.
 - Do not calculate the size of a difference. Give both numbers instead.
@@ -118,13 +129,16 @@ Your job: compare.
     def find_more_problems(self, draft: Draft, pieces: list[Piece]) -> list[str]:
         return find_wrong_years(draft, pieces)
 
-    def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
-        """Say which years were searched but gave nothing."""
-        def years(some: list[Piece]) -> set[int]:
-            return {REPORTS[p.file_name].year for p in some if p.file_name in REPORTS}
+    def find_gaps(self, draft: Draft, pieces: list[Piece]) -> list[str]:
+        """Every year that is compared should be in the answer."""
+        used = [pieces[n - 1] for statement in draft.statements for n in statement.sources]
+        return [
+            f"The {year} sources are not used. Add what they say, if they say something about this."
+            for year in unused_years(used, pieces)
+        ]
 
-        silent = years(pieces) - years(used)
-        if not silent or "outlook:" not in text:
+    def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
+        unused = unused_years(used, pieces)
+        if not unused or "outlook:" not in text:
             return text
-        names = " and ".join(map(str, sorted(silent)))
-        return f"{text}\n(I found nothing to compare in the {names} pages I read.)"
+        return f"{text}\n(I also read {' and '.join(map(str, unused))} pages, but did not use them.)"

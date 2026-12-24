@@ -17,13 +17,19 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from energy.ai_service import Service, ask_ai
-from energy.documents import Document
+from energy.documents import REPORT_YEARS, Document
 from energy.read_pdfs import Piece
 
 MAX_TRIES = 2
 
 # A section about one scenario, such as "2.3.2 High-Demand Scenario".
 SCENARIO = re.compile(r"\bScenario\b")
+# A scenario named in an answer or a source: "high-demand scenario" or "Reference Scenario".
+KINDS = {
+    "reference": r"\breference scenario",
+    "high-demand": r"\bhigh[- ](electricity )?demand scenario",
+    "low-demand": r"\blow[- ](electricity )?demand scenario",
+}
 
 NO_ANSWER = "I could not find the answer in the reports."
 NOT_CHECKED = (
@@ -32,17 +38,21 @@ NOT_CHECKED = (
 )
 
 # Every agent gets these rules, and then its own.
-RULES = """\
+RULES = f"""\
 You write about Ontario's energy system, using only the numbered sources you get.
 
 Rules:
 - Use only facts written in the sources. Never use your own knowledge.
 - Never make your own forecast, estimate or calculation. You may repeat a forecast that is
   in a source; then say which report it comes from.
+- The newest reports are from {REPORT_YEARS[-1]}. Older reports are out of date where they differ.
 - Outlooks can have several scenarios. The reference scenario is the main forecast, so give it
   first. Give the high-demand and low-demand scenarios after it, or leave them out.
 - If a source's section or text names a scenario or a case, name it next to every number you
   take from there. Never give such a number as if it were the only forecast.
+- Keep two things apart: what makes demand grow (the drivers), and why a new forecast is
+  higher or lower than the last one. "Lower than the 2025 APO due to a lower electric vehicle
+  forecast" explains the lower forecast. It is not a reason for growth.
 - Copy numbers exactly as the source writes them, with their unit and year.
 - If the sources do not answer, set answered to false and leave statements empty.
 - Use short statements in simple words. Give each one the numbers of its sources.
@@ -86,6 +96,19 @@ def get_numbers(text: str) -> set[str]:
     return {n.replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", text)}
 
 
+def find_wrong_scenarios(text: str, sources: list[Piece]) -> list[str]:
+    """Return the scenarios a statement names but its sources do not.
+
+    The 2024 and 2025 outlooks have no reference scenario, so their numbers must not get one.
+    """
+    source_text = " ".join(piece.search_text for piece in sources).lower()
+    return [
+        kind
+        for kind, pattern in KINDS.items()
+        if re.search(pattern, text.lower()) and not re.search(pattern, source_text)
+    ]
+
+
 def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]:
     """Check that every statement has real sources, that its numbers are in them, and that
     it names the scenario the numbers belong to."""
@@ -99,6 +122,11 @@ def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]
         if not numbers or not numbers <= set(range(1, len(pieces) + 1)):
             problems.append(f'This needs the number of a real source: "{statement.text}"')
             continue
+        for kind in find_wrong_scenarios(statement.text, [pieces[n - 1] for n in numbers]):
+            problems.append(
+                f"The sources do not name a {kind} scenario. Use the right source, or leave the "
+                f'scenario out, in: "{statement.text}"'
+            )
         source_text = " ".join(pieces[n - 1].search_text for n in numbers)
         missing = get_numbers(statement.text) - get_numbers(source_text) - get_numbers(question)
         if missing:
@@ -186,6 +214,10 @@ class ReportAgent:
         """Extra checks of one agent."""
         return []
 
+    def find_gaps(self, draft: Draft, pieces: list[Piece]) -> list[str]:
+        """Things worth one more try. If they stay, the answer is still shown."""
+        return []
+
     def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
         """Extra lines of one agent, written by code and not by the AI."""
         return text
@@ -218,6 +250,8 @@ class ReportAgent:
         problems = find_problems(draft, state["question"], pieces)
         if draft.answered and not problems:
             problems = self.find_more_problems(draft, pieces)
+            if not problems and state["tries"] < MAX_TRIES:
+                problems = self.find_gaps(draft, pieces)
         return {"problems": problems}
 
     def after_check(self, state: State) -> str:

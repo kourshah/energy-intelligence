@@ -12,6 +12,8 @@ class Question:
     facts: tuple[str, ...]
     # The first line of the answer must contain this, so the main point comes first.
     first: str = ""
+    # (start, fact): the line that starts with this must contain the fact.
+    lines: tuple[tuple[str, str], ...] = ()
     # The agent that should answer.
     agent: str = "qa"
 
@@ -21,9 +23,10 @@ def ask(
     places: set[tuple[str, int]],
     *facts: str,
     first: str = "",
+    lines: tuple[tuple[str, str], ...] = (),
     agent: str = "qa",
 ) -> Question:
-    return Question(question, frozenset(places), facts, first, agent)
+    return Question(question, frozenset(places), facts, first, lines, agent)
 
 
 QUESTIONS = [
@@ -54,14 +57,14 @@ NO_ANSWER = [
 
 # Questions for the other agents, and one that must use the newest report.
 MORE_QUESTIONS = [
-    ask("Why is electricity demand growing?", {("ieso_apo_2026.pdf", 3), ("ieso_apo_2026.pdf", 19), ("ieso_demand_2026.pdf", 16), ("ieso_demand_2026.pdf", 18), ("ieso_demand_2026.pdf", 22), ("ieso_demand_2026.pdf", 23), ("ieso_demand_2026.pdf", 28)}, "2026"),
+    ask("Why is electricity demand growing?", {("ieso_apo_2026.pdf", 17), ("ieso_demand_2026.pdf", 30)}, "data cent", "electri"),
     ask("Summarize the 2026 outlook", {("ieso_apo_2026.pdf", 3)}, "65", agent="summarize"),
-    ask("Summarize what the reports say about data centres", {("ieso_demand_2026.pdf", 8)}, "data cent", agent="summarize"),
-    ask("How did the reasons for demand growth change from 2024 to 2026?", {("ieso_apo_2026.pdf", 3)}, "2024", "2025", "2026", agent="compare"),
+    ask("Summarize what the reports say about data centres", {("ieso_demand_2026.pdf", 8), ("ieso_demand_2026.pdf", 9)}, "22.6", agent="summarize"),
+    ask("How did the reasons for demand growth change from 2024 to 2026?", {("ieso_apo_2026.pdf", 17), ("ieso_demand_2026.pdf", 30)}, lines=(("2024 outlook", "population|industr"), ("2025 outlook", "data cent"), ("2026 outlook", "data cent")), agent="compare"),
     ask("Compare the demand forecast in the 2025 and 2026 outlooks", {("ieso_apo_2026.pdf", 3)}, "75", "65", agent="compare"),
     ask("Draw a chart of electricity demand in the 2024, 2025 and 2026 outlooks", {("ieso_apo_2024.pdf", 19), ("ieso_apo_2025.pdf", 18), ("ieso_apo_2026.pdf", 17)}, "245.4", "262.5", "250.6", agent="chart"),
     ask("Chart the installed capacity by fuel type", {("ieso_apo_2026.pdf", 28)}, "nuclear: 9.27", "15.5", agent="chart"),
-    ask("Show me how much electricity homes will use each year", {("ieso_apo_2025.pdf", 18)}, "63.27", agent="chart"),
+    ask("Show me how much electricity homes will use each year", {("ieso_apo_2025.pdf", 18)}, "63.27", "because the 2026 excel file", agent="chart"),
 ]
 
 # The Excel files do not have this, so the Chart agent must say so.

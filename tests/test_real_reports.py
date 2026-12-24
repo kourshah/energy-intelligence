@@ -9,9 +9,10 @@ import pytest
 from chromadb.errors import NotFoundError
 
 from energy.chart_agent import ChartAgent
+from energy.compare_agent import CompareAgent
 from energy.documents import EXCEL_FILES, INDEX_DIR, REPORTS
 from energy.excel_tables import read_tables
-from energy.qa_agent import PIECES_TO_READ
+from energy.qa_agent import PIECES_TO_READ, QAAgent
 from energy.questions import QUESTIONS
 from energy.search import Searcher
 
@@ -64,9 +65,11 @@ def test_summary_pages_are_right(searcher):
 
 
 def test_general_question_uses_the_newest_report(searcher):
-    results = searcher.search("Why is electricity demand growing?", limit=PIECES_TO_READ)
-    years = [REPORTS[r.piece.file_name].year for r in results if "ieso" in r.piece.file_name]
-    assert set(years) == {2026}
+    question = "Why is electricity demand growing?"
+    pieces, _ = QAAgent(searcher, None, None).find_pieces(question)
+    years = [REPORTS[p.file_name].year for p in pieces if "ieso" in p.file_name]
+    assert years[0] == 2026
+    assert years.count(2026) >= 5
 
 
 def test_every_excel_table_is_complete(tables):
@@ -98,3 +101,14 @@ def test_every_excel_table_is_found_in_the_pdf(searcher, tables):
     for table in tables.values():
         source = agent.find_source(table)
         assert source.page > 12, table.id
+
+
+def test_agents_read_the_main_reasons_for_growth(searcher):
+    """Page 17 of the 2026 outlook names the reasons for all scenarios."""
+    page = ("ieso_apo_2026.pdf", 17)
+    for agent, question in [
+        (QAAgent, "Why is electricity demand growing?"),
+        (CompareAgent, "How did the reasons for demand growth change from 2024 to 2026?"),
+    ]:
+        pieces, _ = agent(searcher, None, None).find_pieces(question)
+        assert page in [(piece.file_name, piece.page) for piece in pieces]

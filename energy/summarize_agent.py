@@ -74,6 +74,8 @@ Your job: write a summary.
             files = {report.file_name} if report else None
             results = self.searcher.search(topic, limit=PIECES_TO_READ, files=files)
             pieces = [result.piece for result in results]
+            if pieces:
+                pieces = self.searcher.add_rest_of_section(pieces)
             return self.searcher.add_main_forecast(topic, pieces), f"Summarize only: {topic}."
         # No topic: use the pages where the report sums itself up.
         report = report or name_report("outlook")[0]

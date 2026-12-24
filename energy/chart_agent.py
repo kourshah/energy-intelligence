@@ -14,7 +14,7 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from energy.ai_service import Service, ask_ai
-from energy.documents import REPORTS
+from energy.documents import REPORT_YEARS, REPORTS
 from energy.draw import Chart, Series, draw, is_total, show_number
 from energy.excel_tables import Table, read_tables
 from energy.report_agent import MAX_TRIES, Reply
@@ -167,6 +167,33 @@ def make_title(used: list[Table]) -> str:
     return f"{name} ({', '.join(years[:-1])} and {years[-1]} outlooks)"
 
 
+def find_newer(plan: Plan, tables: dict[str, Table]) -> list[str]:
+    """Rows of an older outlook that the newest one has too, with the same unit and columns."""
+    newest = max(table.year for table in tables.values())
+    if any(tables[row.table].year == newest for row in plan.rows):
+        return []
+    found = []
+    for row in plan.rows:
+        old = tables[row.table]
+        for table in tables.values():
+            same = table.year == newest and table.kind == old.kind and row.row in table.rows
+            if same and table.units[row.row] == old.units[row.row]:
+                found.append(f'{table.id} has "{row.row}"')
+    return found
+
+
+def explain_year(plan: Plan, tables: dict[str, Table], question: str) -> str:
+    """If an older outlook is used, but the question did not ask for a year, say why."""
+    newest = max(table.year for table in tables.values())
+    used = max(tables[row.table].year for row in plan.rows)
+    if used == newest or any(str(year) in question for year in REPORT_YEARS):
+        return ""
+    if find_newer(plan, tables):
+        return f"This is from the {used} outlook, not from the newest one ({newest})."
+    names = " or ".join(dict.fromkeys(f'"{row.row}"' for row in plan.rows))
+    return f"This is from the {used} outlook, because the {newest} Excel file has no {names} row."
+
+
 def make_note(used: list[Table]) -> str:
     for table in used:
         if table.kind in ("year", "winter") and "Post-Contract" not in table.title:
@@ -244,7 +271,15 @@ class ChartAgent:
     def check(self, state: State) -> State:
         if state["plan"] is None:
             return {"problems": ["The answer was not complete."]}
-        return {"problems": find_problems(state["plan"], self.tables)}
+        plan = state["plan"]
+        problems = find_problems(plan, self.tables)
+        # Worth one more try: the newest outlook may have the same row.
+        if plan.answered and not problems and state["tries"] < MAX_TRIES:
+            if not any(str(year) in state["question"] for year in REPORT_YEARS):
+                newer = find_newer(plan, self.tables)
+                if newer:
+                    problems = [f"Use the newest outlook if it fits: {'; '.join(newer[:6])}."]
+        return {"problems": problems}
 
     def after_check(self, state: State) -> str:
         if state["problems"] and state["tries"] < MAX_TRIES:
@@ -283,6 +318,8 @@ class ChartAgent:
         marks = {name: f"[{number}]" for number, name in enumerate(used, start=1)}
         lines = [f"Chart: {chart.title}"]
         lines += [f"{line} {marks[row.table]}" for line, row in zip(describe(chart), plan.rows)]
+        if reason := explain_year(plan, self.tables, state["question"]):
+            lines.append(reason)
         if chart.note:
             lines.append(chart.note)
         return {"reply": Reply("\n".join(lines), sources, draw(chart))}

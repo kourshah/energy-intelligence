@@ -8,9 +8,11 @@ import pytest
 from energy import draw as draw_module
 from energy.ai_service import SERVICES
 from energy.chart_agent import CONTRACT_NOTE, NO_CHART, ChartAgent
+from energy.check_answers import find_mistakes
 from energy.compare_agent import CompareAgent, choose_groups, find_wrong_years
 from energy.documents import EXCEL_FILES, REPORTS
 from energy.excel_tables import Table, read_sheet
+from energy.questions import MORE_QUESTIONS
 from energy.read_pdfs import Piece
 from energy.report_agent import NOT_CHECKED, Draft
 from energy.search import Result
@@ -42,6 +44,9 @@ class FakeSearcher:
     def search(self, question, limit, files=None):
         self.asked.append(question)
         return [Result(p, "keyword") for p in PIECES if files is None or p.file_name in files]
+
+    def add_rest_of_section(self, pieces):
+        return pieces
 
     def add_main_forecast(self, question, pieces):
         return pieces
@@ -77,7 +82,7 @@ def test_clear_words_choose_the_agent(question, agent):
 
 
 def test_supervisor_uses_the_ai_only_for_unclear_questions(make_client):
-    client, requests = make_client('{"agent": "compare"}', draft(("Demand grows.", [1])))
+    client, requests = make_client('{"agent": "compare"}', draft(("Demand grows.", [1, 3])))
     agent, reply = Supervisor(FakeSearcher(), client, SERVICES["gemini"]).ask(
         "How did demand change?"
     )
@@ -112,6 +117,14 @@ def test_summary_of_a_report_reads_its_own_summary(make_client):
     assert reply.sources == [NEW]
     assert "pages 3 to 5" in reply.text
     assert "75 per cent" not in requests[0]["messages"][1]["content"]
+
+
+def test_a_number_from_an_older_outlook_does_not_get_a_scenario(make_client):
+    wrong = draft(("In the reference scenario, demand grows 75 per cent.", [1]))
+    client, requests = make_client(wrong, wrong)
+    reply = CompareAgent(FakeSearcher(), client, SERVICES["gemini"]).ask("Compare demand")
+    assert reply.text == NOT_CHECKED
+    assert "do not name a reference scenario" in requests[1]["messages"][1]["content"]
 
 
 def test_missing_report_costs_nothing(make_client):
@@ -165,6 +178,30 @@ def test_a_newer_report_can_be_the_source_for_an_older_one():
     piece = make_piece("ieso_apo_2026.pdf", 3, "This is higher than the 60 per cent in the 2024 APO.")
     text = "2026 outlook: growth is higher than the 60 per cent in the 2024 outlook."
     assert find_wrong_years(Draft.model_validate_json(draft((text, [1]))), [piece]) == []
+
+
+def test_compare_asks_once_more_for_a_year_it_left_out(make_client):
+    only_new = draft(("2026 outlook: demand grows 65 per cent.", [3]))
+    client, requests = make_client(only_new, only_new)
+    reply = CompareAgent(FakeSearcher(), client, SERVICES["gemini"]).ask(
+        "Compare demand in the 2025 and 2026 outlooks"
+    )
+    assert "The 2025 sources are not used" in requests[1]["messages"][1]["content"]
+    assert reply.text.endswith("(I also read 2025 pages, but did not use them.)")
+
+
+def test_check_finds_the_wrong_reasons_for_growth():
+    """This answer gave the reasons for a lower forecast as reasons for growth."""
+    question = next(q for q in MORE_QUESTIONS if q.lines)
+    wrong = (
+        "2024 outlook: Demand growth is driven primarily by economic and population growth.\n"
+        "2026 outlook: The growth is due to economic impacts and a lower electric vehicle forecast."
+    )
+    mistakes = find_mistakes(question, wrong, question.places)
+    assert mistakes == [
+        'the "2025 outlook" line does not say: data cent',
+        'the "2026 outlook" line does not say: data cent',
+    ]
 
 
 # --- Chart ---
@@ -228,6 +265,31 @@ def test_wrong_chart_is_sent_back_once(make_chart_agent, bad, problem):
     reply = agent.ask("Chart something")
     assert (reply.text, reply.chart) == (NO_CHART, None)
     assert problem in requests[1]["messages"][1]["content"]
+
+
+def test_chart_from_an_older_outlook_says_why(make_client, monkeypatch, tmp_path):
+    monkeypatch.setattr(draw_module, "CHART_DIR", tmp_path)
+    rows = {"Homes": [50.0, 51.0, 52.0], "Nuclear": [8.0, 9.0, 9.0]}
+    old = Table("Figure 2", "Demand", EXCEL_FILES[1], "year", ["2027", "2028", "2029"], rows,
+                {"Homes": "TWh", "Nuclear": "GW"})
+    tables = TABLES | {old.id: old}
+
+    def ask(question, *replies):
+        client, requests = make_client(*replies)
+        agent = ChartAgent(FakeSearcher(), client, SERVICES["gemini"], tables)
+        return agent.ask(question).text, len(requests)
+
+    homes = plan("line", ("2025 Figure 2", "Homes"))
+    text, calls = ask("Chart the power use of homes", homes)
+    assert 'because the 2026 Excel file has no "Homes" row' in text
+    assert calls == 1
+    assert "because" not in ask("Chart homes in the 2025 outlook", homes)[0]
+
+    # The newest outlook has this row, so the agent gets one more try.
+    nuclear = plan("line", ("2025 Figure 2", "Nuclear"))
+    text, calls = ask("Chart nuclear", nuclear, plan("line", ("2026 Figure 5", "Nuclear")))
+    assert "2026 outlook" in text
+    assert calls == 2
 
 
 def test_chart_agent_says_when_there_is_no_table(make_chart_agent):
