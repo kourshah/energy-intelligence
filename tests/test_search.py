@@ -1,0 +1,107 @@
+"""These tests make a small PDF, so they work without the real reports."""
+
+import chromadb
+import pytest
+from fpdf import FPDF
+
+from energy import documents
+from energy.build_index import save_pieces
+from energy.download import download
+from energy.read_pdfs import OVERLAP, WORDS_PER_PIECE, read_pdf, split_words
+from energy.search import Searcher, get_keywords, join_rankings
+
+PAGES = [
+    "Battery storage projects will add 2,500 MW of capacity.",
+    "",  # a page with no text, like a page that is only an image
+    "More electric cars on the road will raise power use in homes at night.",
+    "The Pickering nuclear station will be refurbished.",
+]
+
+
+@pytest.fixture
+def document(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "DATA_DIR", tmp_path)
+    document = documents.Document("test.pdf", "Test Outlook 2026", "https://example.com/t.pdf")
+    document.path.parent.mkdir()
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=12)
+    for text in PAGES:
+        pdf.add_page()
+        if text:
+            pdf.multi_cell(0, 8, text)
+    pdf.output(str(document.path))
+    return document
+
+
+@pytest.fixture
+def searcher(document, tmp_path):
+    pieces, _ = read_pdf(document)
+    client = chromadb.PersistentClient(path=str(tmp_path / "index"))
+    save_pieces(client, pieces)
+    save_pieces(client, pieces)  # building twice must not make copies
+    return Searcher(client)
+
+
+def test_pages_keep_their_real_numbers(document):
+    pieces, empty_pages = read_pdf(document)
+    assert [piece.page for piece in pieces] == [1, 3, 4]
+    assert empty_pages == [2]
+    assert pieces[1].link == "https://example.com/t.pdf#page=3"
+
+
+def test_split_keeps_every_word_and_overlaps():
+    words = [str(n) for n in range(WORDS_PER_PIECE * 2)]
+    pieces = [piece.split() for piece in split_words(" ".join(words))]
+    assert pieces[0][-OVERLAP:] == pieces[1][:OVERLAP]
+    assert set(sum(pieces, [])) == set(words)
+    assert all(len(piece) <= WORDS_PER_PIECE for piece in pieces)
+    assert split_words("") == []
+
+
+def test_keywords_are_simple():
+    assert get_keywords("What are the Batteries' 2,500 MW?") == ["battery", "2500", "mw"]
+
+
+def test_joined_ranking_prefers_pieces_in_both_lists():
+    assert join_rankings([["a", "b"], ["b", "c"]])[0] == "b"
+
+
+def test_first_place_beats_average_places_in_both_lists():
+    keyword = ["best"] + [f"k{n}" for n in range(20)] + ["average"]
+    meaning = [f"m{n}" for n in range(20)] + ["average"]
+    ranking = join_rankings([keyword, meaning])
+    assert ranking.index("best") < ranking.index("average")
+
+
+def test_keyword_search_finds_exact_words(searcher):
+    assert len(searcher.ids) == 3
+    ids = searcher.by_keyword("2500 MW")
+    assert [searcher.pieces[i].page for i in ids] == [1]
+    assert searcher.by_keyword("unicorn") == []
+
+
+def test_meaning_search_finds_different_words(searcher):
+    question = "EV charging demand"
+    assert searcher.by_keyword(question) == []  # none of these words are in the PDF
+    assert searcher.search(question)[0].piece.page == 3
+
+
+def test_result_says_how_it_was_found(searcher):
+    result = searcher.search("Pickering nuclear")[0]
+    assert result.piece.page == 4
+    assert result.found_by == "keyword + meaning"
+    assert searcher.search("  ") == []
+
+
+def test_web_page_is_not_saved_as_a_pdf(document, monkeypatch):
+    class ErrorPage:
+        content = b"<html>Sorry</html>"
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr("energy.download.requests.get", lambda *args, **kwargs: ErrorPage())
+    before = document.path.read_bytes()
+    with pytest.raises(ValueError):
+        download(document)
+    assert document.path.read_bytes() == before

@@ -1,0 +1,124 @@
+"""Search by keyword and by meaning. Run: python -m energy.search "your question" """
+
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass
+
+from chromadb.errors import NotFoundError
+from rank_bm25 import BM25Okapi
+
+from energy.build_index import COLLECTION, open_database
+from energy.read_pdfs import Piece
+
+# How many results each search gives before the two lists are joined.
+CANDIDATES = 30
+# A lower value makes first place matter more. The usual value is 60, but then a page that
+# is first by keyword can lose to pages that are only average in both searches.
+RANK_CONSTANT = 5
+
+COMMON_WORDS = set(
+    "a an and are as at be by can did do does for from has have how in is it its many much "
+    "of on or that the their there this to was were what when where which who why will with".split()
+)
+
+
+@dataclass(frozen=True)
+class Result:
+    piece: Piece
+    found_by: str  # "keyword", "meaning" or "keyword + meaning"
+
+
+def get_keywords(text: str) -> list[str]:
+    """Make words simple: "Batteries, 2026" becomes ["battery", "2026"]."""
+    keywords = []
+    # Numbers such as 1,500 and 4.2 stay in one part.
+    for word in re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+", text.lower()):
+        if word in COMMON_WORDS:
+            continue
+        if len(word) > 4 and word.endswith("ies"):
+            word = word[:-3] + "y"
+        elif len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        keywords.append(word.replace(",", ""))
+    return keywords
+
+
+def join_rankings(rankings: list[list[str]]) -> list[str]:
+    """Join ranked lists (Reciprocal Rank Fusion). High places in both lists win."""
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for place, piece_id in enumerate(ranking, start=1):
+            scores[piece_id] += 1 / (RANK_CONSTANT + place)
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+class Searcher:
+    def __init__(self, client=None):
+        self.collection = (client or open_database()).get_collection(COLLECTION)
+        saved = self.collection.get(include=["metadatas"])
+        self.pieces = {
+            piece_id: Piece(id=piece_id, **metadata)
+            for piece_id, metadata in zip(saved["ids"], saved["metadatas"])
+        }
+        self.ids = list(self.pieces)
+        self.words = [get_keywords(p.search_text) for p in self.pieces.values()]
+        self.bm25 = BM25Okapi(self.words)
+
+    def by_keyword(self, question: str) -> list[str]:
+        keywords = get_keywords(question)
+        scores = self.bm25.get_scores(keywords)
+        # Keep only pieces that really contain one of the words.
+        matches = [
+            i for i, words in enumerate(self.words) if not set(keywords).isdisjoint(words)
+        ]
+        matches.sort(key=lambda i: scores[i], reverse=True)
+        return [self.ids[i] for i in matches[:CANDIDATES]]
+
+    def by_meaning(self, question: str) -> list[str]:
+        found = self.collection.query(
+            query_texts=[question],
+            n_results=min(CANDIDATES, len(self.ids)),
+            include=[],
+        )
+        return found["ids"][0]
+
+    def search(self, question: str, limit: int = 5) -> list[Result]:
+        if not question.strip():
+            return []
+        keyword_ids = self.by_keyword(question)
+        meaning_ids = self.by_meaning(question)
+        results = []
+        for piece_id in join_rankings([keyword_ids, meaning_ids])[:limit]:
+            found_by = []
+            if piece_id in keyword_ids:
+                found_by.append("keyword")
+            if piece_id in meaning_ids:
+                found_by.append("meaning")
+            results.append(Result(self.pieces[piece_id], " + ".join(found_by)))
+        return results
+
+
+def main() -> int:
+    # Some Windows terminals cannot print every character in the reports.
+    sys.stdout.reconfigure(errors="replace")
+    question = " ".join(sys.argv[1:])
+    if not question.strip():
+        print('Type a question, like this: python -m energy.search "battery storage"')
+        return 1
+    try:
+        searcher = Searcher()
+    except NotFoundError:
+        print("There is no search index yet. Run this first: python -m energy.build_index")
+        return 1
+
+    for number, result in enumerate(searcher.search(question), start=1):
+        piece = result.piece
+        print(f"\n{number}. {piece.title}, page {piece.page} (found by {result.found_by})")
+        print(f"   {piece.link}")
+        print(f"   {piece.text[:300]}...")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

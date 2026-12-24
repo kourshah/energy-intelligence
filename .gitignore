@@ -1,0 +1,9 @@
+# Downloaded reports and the search index stay on your computer
+data/
+
+# Secrets such as the OpenAI API key
+.env
+
+.venv/
+__pycache__/
+.pytest_cache/
