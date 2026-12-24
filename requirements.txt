@@ -1,5 +1,5 @@
 chromadb==1.5.9
-pypdf==7.4.2
+pypdfium2==5.16.0
 rank-bm25==0.2.2
 requests==2.34.2
 # tokenizers 1.0 breaks the free search model inside chromadb 1.5.9

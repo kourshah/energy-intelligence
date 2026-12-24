@@ -2,13 +2,16 @@
 
 from dataclasses import dataclass
 
-from pypdf import PdfReader
+import pypdfium2
 
 from energy.documents import Document
 
 # The meaning-search model reads about 180 words at a time, so pieces stay below that.
 WORDS_PER_PIECE = 150
 OVERLAP = 30
+
+# The PDF reader uses this character for a hyphen at the end of a line.
+LINE_END_HYPHEN = "\ufffe"
 
 
 @dataclass(frozen=True)
@@ -48,9 +51,11 @@ def read_pdf(document: Document) -> tuple[list[Piece], list[int]]:
     """Return the pieces, and the numbers of pages that have no readable text."""
     pieces = []
     empty_pages = []
-    for page_number, page in enumerate(PdfReader(document.path).pages, start=1):
-        # Each page is cut on its own, so every piece has exactly one page number.
-        texts = split_words(page.extract_text())
+    with pypdfium2.PdfDocument(document.path) as pdf:
+        page_texts = [page.get_textpage().get_text_range() for page in pdf]
+    # Each page is cut on its own, so every piece has exactly one page number.
+    for page_number, page_text in enumerate(page_texts, start=1):
+        texts = split_words(page_text.replace(LINE_END_HYPHEN, "-"))
         if not texts:
             empty_pages.append(page_number)
         for number, text in enumerate(texts, start=1):

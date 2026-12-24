@@ -46,5 +46,7 @@ Each result shows the document, the page, and a link that opens the PDF on that 
 
 ## Limits
 
+- In a check with 15 real questions, the right page was in the top 5 results for 14. The questions are in [`tests/test_real_reports.py`](tests/test_real_reports.py).
+- Search always returns its closest matches, even when the reports do not contain the answer.
 - Search reads text only. Numbers that appear only inside a picture of a chart are not found.
 - The reports belong to their publishers and are not stored in this repository. The links are in [`energy/documents.py`](energy/documents.py).

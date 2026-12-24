@@ -66,6 +66,13 @@ def test_joined_ranking_prefers_pieces_in_both_lists():
     assert join_rankings([["a", "b"], ["b", "c"]])[0] == "b"
 
 
+def test_first_place_beats_average_places_in_both_lists():
+    keyword = ["best"] + [f"k{n}" for n in range(20)] + ["average"]
+    meaning = [f"m{n}" for n in range(20)] + ["average"]
+    ranking = join_rankings([keyword, meaning])
+    assert ranking.index("best") < ranking.index("average")
+
+
 def test_keyword_search_finds_exact_words(searcher):
     assert len(searcher.ids) == 3
     ids = searcher.by_keyword("2500 MW")

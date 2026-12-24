@@ -13,12 +13,13 @@ from energy.read_pdfs import Piece
 
 # How many results each search gives before the two lists are joined.
 CANDIDATES = 30
-# The usual value for joining ranked lists. A higher value makes first place matter less.
-RANK_CONSTANT = 60
+# A lower value makes first place matter more. The usual value is 60, but then a page that
+# is first by keyword can lose to pages that are only average in both searches.
+RANK_CONSTANT = 5
 
 COMMON_WORDS = set(
-    "a an and are as at be by did do does for from has have how in is it its of on or "
-    "that the their there this to was were what when where which who why will with".split()
+    "a an and are as at be by can did do does for from has have how in is it its many much "
+    "of on or that the their there this to was were what when where which who why will with".split()
 )
 
 
@@ -37,7 +38,7 @@ def get_keywords(text: str) -> list[str]:
             continue
         if len(word) > 4 and word.endswith("ies"):
             word = word[:-3] + "y"
-        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        elif len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
         keywords.append(word.replace(",", ""))
     return keywords
