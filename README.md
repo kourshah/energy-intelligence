@@ -24,7 +24,7 @@ search  ->  write  ->  check  ->  answer with document and page
 ```
 
 - **Search** finds the best 8 pieces.
-- **Write** asks OpenAI (`gpt-6-luna`) to answer using only those pieces.
+- **Write** asks an AI model (Google Gemini or OpenAI) to answer using only those pieces.
 - **Check** is normal code, not AI. Every statement must name a real source, and every number must be in that source or in the question. If the second try also fails, the agent shows the pages and no answer.
 - If the reports do not have the answer, the agent is told to say so.
 
@@ -45,17 +45,24 @@ py -3.13 -m venv .venv
 
 The last two lines download the reports and build the search index. You only need to do this once.
 
-## Add your OpenAI key
+## Add your AI key
 
-Only the Q&A agent needs a key. Search is free.
+Only the Q&A agent needs a key. Search is free. You can start with Google Gemini, which has a free tier, and move to OpenAI later.
 
-1. Add a small amount of credit on the [OpenAI billing page](https://platform.openai.com/settings/organization/billing/overview).
-2. Set a small monthly limit on the [limits page](https://platform.openai.com/settings/organization/limits), and turn on **Enforce a hard limit**.
-3. Create a key on the [API keys page](https://platform.openai.com/api-keys) and copy it.
-4. In the VS Code terminal, run `Copy-Item .env.example .env`
-5. Open the new `.env` file in VS Code, paste the key right after `OPENAI_API_KEY=`, and save.
+1. Open [Google AI Studio](https://aistudio.google.com/apikey), sign in, and create an API key. Do not set up billing, so it stays free.
+2. In the VS Code terminal, run `Copy-Item .env.example .env`
+3. Open the new `.env` file in VS Code, paste the key right after `GEMINI_API_KEY=`, and save.
 
 Git ignores the `.env` file, so the key stays on your computer. Never share it.
+
+On the free tier, Google can use your questions to improve its products, and people may read them. Do not type anything private.
+
+**To move to OpenAI later** (paid):
+
+1. Add a small amount of credit on the [billing page](https://platform.openai.com/settings/organization/billing/overview).
+2. Set a small monthly limit on the [limits page](https://platform.openai.com/settings/organization/limits), and turn on **Enforce a hard limit**.
+3. Create a key on the [API keys page](https://platform.openai.com/api-keys).
+4. In `.env`, paste it after `OPENAI_API_KEY=` and change the first setting to `AI_SERVICE=openai`
 
 ## Ask a question
 
@@ -86,7 +93,7 @@ The first search also downloads the re-ranking model (23 MB).
 .venv\Scripts\python -m pytest
 ```
 
-These are free. To check the agent's real answers, run the line below. It asks OpenAI 19 questions, so it needs your key and costs a little.
+These are free. To check the agent's real answers, run the line below. It asks 19 questions, so it needs your key. With Gemini it is free and takes a few minutes.
 
 ```powershell
 .venv\Scripts\python -m energy.check_answers

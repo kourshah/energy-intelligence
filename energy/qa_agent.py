@@ -9,12 +9,12 @@ import re
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from openai import OpenAI
+from openai import LengthFinishReasonError, OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
+from energy.ai_service import Service
 from energy.read_pdfs import Piece
 
-MODEL = "gpt-6-luna"
 MAX_TRIES = 2
 # How many of the best pieces the agent reads for each question.
 PIECES_TO_READ = 8
@@ -118,9 +118,10 @@ def put_together(draft: Draft, pieces: list[Piece]) -> tuple[str, list[Piece]]:
 
 
 class QAAgent:
-    def __init__(self, searcher, client: OpenAI | None = None):
+    def __init__(self, searcher, client: OpenAI, service: Service):
         self.searcher = searcher
-        self.client = client or OpenAI()
+        self.client = client
+        self.service = service
 
         graph = StateGraph(State)
         graph.add_node("search", self.search)
@@ -144,17 +145,19 @@ class QAAgent:
             prompt += "\n\nYour last answer had these problems. Fix them:\n- "
             prompt += "\n- ".join(state["problems"])
         try:
-            response = self.client.responses.parse(
-                model=MODEL,
-                instructions=INSTRUCTIONS,
-                input=prompt,
-                text_format=Draft,
-                reasoning={"effort": "low"},
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-                store=False,
+            response = self.client.chat.completions.parse(
+                model=self.service.model,
+                messages=[
+                    {"role": "system", "content": INSTRUCTIONS},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format=Draft,
+                reasoning_effort="low",
+                max_completion_tokens=MAX_OUTPUT_TOKENS,
+                **self.service.options,
             )
-            draft = response.output_parsed
-        except ValidationError:  # the answer was cut off in the middle
+            draft = response.choices[0].message.parsed
+        except (LengthFinishReasonError, ValidationError):  # the answer was cut off
             draft = None
         return {"draft": draft, "tries": state["tries"] + 1}
 

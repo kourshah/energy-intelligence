@@ -1,43 +1,26 @@
 """Ask the Q&A agent. Run: python -m energy.ask "your question" """
 
-import os
 import sys
 
 import openai
 from chromadb.errors import NotFoundError
-from dotenv import load_dotenv
 
-from energy.documents import DATA_DIR
+from energy.ai_service import SetupError, choose_service, explain, make_client
 from energy.qa_agent import QAAgent
 from energy.search import Searcher
-
-KEY_FILE = DATA_DIR.parent / ".env"
 
 
 def start_agent() -> QAAgent | None:
     """Return the agent, or print what is missing."""
-    load_dotenv(KEY_FILE)
-    if not os.environ.get("OPENAI_API_KEY", "").strip():
-        print("There is no OpenAI key yet. Put it in the .env file. The README shows how.")
-        return None
     try:
-        return QAAgent(Searcher())
+        service = choose_service()
+        return QAAgent(Searcher(), make_client(service), service)
+    except SetupError as error:
+        print(error)
+        return None
     except NotFoundError:
         print("There is no search index yet. Run this first: python -m energy.build_index")
         return None
-
-
-def explain(error: openai.OpenAIError) -> str:
-    """Say in simple words what went wrong."""
-    if isinstance(error, openai.AuthenticationError):
-        return "OpenAI did not accept the key. Check the key in the .env file."
-    if isinstance(error, openai.RateLimitError):
-        if error.code == "insufficient_quota":
-            return "There is no OpenAI credit left, or your spending limit is reached."
-        return "Too many questions at once. Wait a minute and try again."
-    if isinstance(error, openai.APIConnectionError):
-        return "Could not reach OpenAI. Check your internet connection."
-    return f"OpenAI had a problem: {error}"
 
 
 def main() -> int:
@@ -52,7 +35,7 @@ def main() -> int:
     try:
         answer, sources = agent.ask(question)
     except openai.OpenAIError as error:
-        print(explain(error))
+        print(explain(error, agent.service))
         return 1
 
     print(f"\n{answer}")

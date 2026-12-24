@@ -1,4 +1,4 @@
-"""These tests use a pretend OpenAI, so they are free and need no key."""
+"""These tests use a pretend AI service, so they are free and need no key."""
 
 import json
 
@@ -6,7 +6,8 @@ import httpx
 import openai
 import pytest
 
-from energy.ask import explain
+from energy import ai_service
+from energy.ai_service import SERVICES, SetupError, choose_service, explain, make_client
 from energy.check_answers import find_mistakes
 from energy.qa_agent import NO_ANSWER, NOT_CHECKED, QAAgent, get_numbers
 from energy.questions import ask
@@ -37,7 +38,7 @@ def draft(*statements, answered=True):
 
 @pytest.fixture
 def make_agent():
-    """Make an agent whose OpenAI gives these replies, one after the other."""
+    """Make an agent whose AI gives these replies, one after the other."""
 
     def make(*replies):
         replies = list(replies)
@@ -45,21 +46,16 @@ def make_agent():
 
         def reply(request):
             requests.append(json.loads(request.content))
-            content = {"type": "output_text", "text": replies.pop(0), "annotations": []}
-            message = {
-                "id": "m", "type": "message", "role": "assistant",
-                "status": "completed", "content": [content],
-            }
+            message = {"role": "assistant", "content": replies.pop(0)}
             return httpx.Response(200, json={
-                "id": "r", "object": "response", "created_at": 0, "status": "completed",
-                "model": "test", "output": [message], "parallel_tool_calls": True,
-                "tool_choice": "auto", "tools": [],
+                "id": "r", "object": "chat.completion", "created": 0, "model": "test",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
             })
 
         client = openai.OpenAI(
             api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(reply))
         )
-        return QAAgent(FakeSearcher(), client), requests
+        return QAAgent(FakeSearcher(), client, SERVICES["gemini"]), requests
 
     return make
 
@@ -73,7 +69,7 @@ def test_answer_shows_its_pages(make_agent):
     assert answer == "Batteries add 2,500 MW. [1]\nDemand grows 65 per cent. [2]"
     assert [piece.page for piece in sources] == [8, 3]
     assert len(requests) == 1
-    assert "[Source 2] Outlook 2026, page 8" in requests[0]["input"]
+    assert "[Source 2] Outlook 2026, page 8" in requests[0]["messages"][1]["content"]
 
 
 def test_wrong_number_is_sent_back_once(make_agent):
@@ -82,7 +78,7 @@ def test_wrong_number_is_sent_back_once(make_agent):
     )
     answer, _ = agent.ask("How much does demand grow?")
     assert answer == "Demand grows 65 per cent. [1]"
-    assert "70 is not in the sources" in requests[1]["input"]
+    assert "70 is not in the sources" in requests[1]["messages"][1]["content"]
 
 
 @pytest.mark.parametrize("bad", [
@@ -123,10 +119,48 @@ def test_answer_check_finds_missing_facts_and_pages():
 
 
 def test_errors_are_explained_in_simple_words():
-    def error(kind, status, code):
-        response = httpx.Response(status, request=httpx.Request("POST", "https://example.com"))
-        return kind("x", response=response, body={"code": code})
+    def explain_error(kind, status, body, service):
+        response = httpx.Response(
+            status, json=body, request=httpx.Request("POST", "https://example.com")
+        )
+        details = body.get("error") if isinstance(body, dict) else body
+        return explain(kind("x", response=response, body=details), SERVICES[service])
 
-    assert "key" in explain(error(openai.AuthenticationError, 401, "invalid_api_key"))
-    assert "credit" in explain(error(openai.RateLimitError, 429, "insufficient_quota"))
-    assert "Wait" in explain(error(openai.RateLimitError, 429, "rate_limit_exceeded"))
+    limit = openai.RateLimitError
+    assert "OPENAI_API_KEY" in explain_error(openai.AuthenticationError, 401, {}, "openai")
+    assert "credit" in explain_error(limit, 429, {"error": {"code": "insufficient_quota"}}, "openai")
+    # Google puts its errors in a list.
+    wrong_key = [{"error": {"message": "Please pass a valid API key"}}]
+    assert "GEMINI_API_KEY" in explain_error(openai.BadRequestError, 400, wrong_key, "gemini")
+    assert "tomorrow" in explain_error(limit, 429, [{"error": {"code": 429}}], "gemini")
+
+
+@pytest.fixture
+def no_key_file(monkeypatch, tmp_path):
+    """Hide the real .env file and keys, so the tests never use them."""
+    monkeypatch.setattr(ai_service, "KEY_FILE", tmp_path / ".env")
+    for name in ("AI_SERVICE", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        # Setting first makes pytest put the old value back at the end.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    return tmp_path / ".env"
+
+
+@pytest.mark.parametrize("choice, address", [
+    ("gemini", "googleapis.com"),
+    ("openai", "api.openai.com"),
+])
+def test_one_line_in_env_changes_the_service(no_key_file, choice, address):
+    no_key_file.write_text(f"AI_SERVICE={choice}\nGEMINI_API_KEY=g\nOPENAI_API_KEY=o\n")
+    service = choose_service()
+    client = make_client(service)
+    assert address in str(client.base_url)
+    assert client.api_key == choice[0]
+
+
+def test_missing_settings_are_explained(no_key_file):
+    with pytest.raises(SetupError, match="AI_SERVICE"):
+        choose_service()
+    no_key_file.write_text("AI_SERVICE=gemini\nGEMINI_API_KEY=\n")
+    with pytest.raises(SetupError, match="GEMINI_API_KEY"):
+        make_client(choose_service())

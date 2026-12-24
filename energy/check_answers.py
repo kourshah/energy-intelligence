@@ -1,13 +1,15 @@
 """Ask the agent all test questions and check the answers. Run: python -m energy.check_answers
 
-This uses the OpenAI key and costs a little money, so it is not part of the normal tests.
+This uses your AI key, so it is not part of the normal tests.
 """
 
 import sys
+import time
 
 import openai
 
-from energy.ask import explain, start_agent
+from energy.ai_service import explain
+from energy.ask import start_agent
 from energy.qa_agent import NO_ANSWER as NO_ANSWER_TEXT
 from energy.questions import NO_ANSWER, QUESTIONS, Question
 
@@ -29,6 +31,12 @@ def main() -> int:
     if agent is None:
         return 1
 
+    service = agent.service
+    total = len(QUESTIONS) + len(NO_ANSWER)
+    print(f"Asking {service.name} ({service.model}) {total} questions.")
+    if service.seconds_between_questions:
+        print("This takes a few minutes, to stay inside the free limit.")
+
     good = 0
     try:
         for question in QUESTIONS:
@@ -39,16 +47,18 @@ def main() -> int:
             print(f"\n{'CHECK' if mistakes else 'GOOD'}: {question.question}\n{answer}")
             for mistake in mistakes:
                 print(f"  -> {mistake}")
+            time.sleep(service.seconds_between_questions)
         for text in NO_ANSWER:
             answer, _ = agent.ask(text)
             right = answer == NO_ANSWER_TEXT
             good += right
             print(f"\n{'GOOD' if right else 'CHECK'}: {text} (not in the reports)\n{answer}")
+            time.sleep(service.seconds_between_questions)
     except openai.OpenAIError as error:
-        print(explain(error))
+        print(explain(error, service))
         return 1
 
-    print(f"\n{good} of {len(QUESTIONS) + len(NO_ANSWER)} answers are good.")
+    print(f"\n{good} of {total} answers are good.")
     print("Read the ones marked CHECK yourself: a right answer can use other words.")
     return 0
 
