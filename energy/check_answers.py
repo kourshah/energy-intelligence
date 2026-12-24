@@ -20,6 +20,8 @@ def has_fact(answer: str, fact: str) -> bool:
 
 def find_mistakes(question: Question, answer: str, places: set[tuple[str, int]]) -> list[str]:
     mistakes = [f"missing: {fact}" for fact in question.facts if not has_fact(answer, fact)]
+    if not has_fact(answer.split("\n")[0], question.first):
+        mistakes.append(f"not in the first line: {question.first}")
     if not places & question.places:
         mistakes.append("the right page is not a source")
     return mistakes

@@ -19,7 +19,7 @@ def start_agent() -> QAAgent | None:
         print(error)
         return None
     except NotFoundError:
-        print("There is no search index yet. Run this first: python -m energy.build_index")
+        print("The search index is missing or old. Run this first: python -m energy.build_index")
         return None
 
 

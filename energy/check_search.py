@@ -56,7 +56,7 @@ def main() -> int:
     try:
         searcher = Searcher()
     except NotFoundError:
-        print("There is no search index yet. Run this first: python -m energy.build_index")
+        print("The search index is missing or old. Run this first: python -m energy.build_index")
         return 1
     question = " ".join(sys.argv[1:]).strip()
     if question:

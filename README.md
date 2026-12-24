@@ -7,7 +7,7 @@ A chatbot that answers questions from public Ontario energy reports, and shows t
 
 ## How search works
 
-1. **Read:** each PDF is read page by page and cut into small pieces. Every piece remembers its document and page.
+1. **Read:** each PDF is read page by page and cut into small pieces. Every piece remembers its document, page and heading.
 2. **Search by keyword:** finds exact words and numbers, such as "Pickering" or "2,500 MW" (BM25).
 3. **Search by meaning:** finds the same idea in different words, such as "EV charging" and "electric cars" (ChromaDB). It runs on your computer, so it is free and needs no API key.
 4. **Join:** pieces that rank high in both searches come first (Reciprocal Rank Fusion).
@@ -23,9 +23,9 @@ search  ->  write  ->  check  ->  answer with document and page
               +----------+   one more try if the check fails
 ```
 
-- **Search** finds the best 8 pieces.
+- **Search** finds the best 8 pieces. If one is about a high or low scenario, the main forecast of that report is added before it.
 - **Write** asks an AI model (Google Gemini or OpenAI) to answer using only those pieces.
-- **Check** is normal code, not AI. Every statement must name a real source, and every number must be in that source or in the question. If the second try also fails, the agent shows the pages and no answer.
+- **Check** is normal code, not AI. Every statement must name a real source, and every number must be in that source or in the question, and numbers from one scenario must say so. If the second try also fails, the agent shows the pages and no answer.
 - If the reports do not have the answer, the agent is told to say so.
 
 ## Set up on Windows
@@ -43,7 +43,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python -m energy.build_index
 ```
 
-The last two lines download the reports and build the search index. You only need to do this once.
+The last two lines download the reports and build the search index. You only need to do this once, unless the program asks you to build the index again.
 
 ## Add your AI key
 
@@ -105,11 +105,11 @@ Measured with 15 real questions (`python -m energy.check_search`):
 
 | The right page is | Before | After |
 |---|---|---|
-| first | 7 | **10** |
-| in the top 5 | 14 | 14 |
+| first | 7 | **9** |
+| in the top 5 | 14 | **15** |
 | in the top 8, which the agent reads | 14 | **15** |
 
-It is not better for every question. For "How much will electricity demand grow by 2050 in the 2026 outlook?", the right page fell from place 3 to 7. The settings were chosen using these same 15 questions, so new questions may do a little worse.
+It is not better for every question. For "How much will electricity demand grow by 2050 in the 2026 outlook?", the right page fell from place 2 to 5. The settings were chosen using these same 15 questions, so new questions may do a little worse.
 
 ## Limits
 

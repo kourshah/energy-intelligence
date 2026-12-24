@@ -21,6 +21,9 @@ PIECES_TO_READ = 8
 # A limit on the answer (and the model's thinking), so one question cannot cost much.
 MAX_OUTPUT_TOKENS = 3000
 
+# A section about one scenario, such as "2.3.2 High-Demand Scenario".
+SCENARIO = re.compile(r"\bScenario\b")
+
 NO_ANSWER = "I could not find the answer in the reports."
 NOT_CHECKED = (
     "I found pages that may help, but I could not write an answer that matches them. "
@@ -33,7 +36,11 @@ You answer questions about Ontario's energy system, using only the numbered sour
 Rules:
 - Use only facts written in the sources. Never use your own knowledge.
 - Never make your own forecast, estimate or calculation. You may repeat a forecast that is
-  in a source; then say which report it comes from, and which scenario if the source names one.
+  in a source; then say which report it comes from.
+- Outlooks can have several scenarios. The reference scenario is the main forecast, so give it
+  first. Give the high-demand and low-demand scenarios after it, or leave them out.
+- If a source's section or text names a scenario or a case, name it next to every number you
+  take from there. Never give such a number as if it were the only forecast.
 - Copy numbers exactly as the source writes them, with their unit and year.
 - If reports from different years disagree, give each number with its report. If the question
   names one report, use only that report.
@@ -70,7 +77,8 @@ def get_numbers(text: str) -> set[str]:
 
 
 def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]:
-    """Check that every statement has real sources, and that its numbers are in them."""
+    """Check that every statement has real sources, that its numbers are in them, and that
+    it names the scenario the numbers belong to."""
     if not draft.answered:
         return []
     if not draft.statements:
@@ -88,12 +96,23 @@ def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]
                 f'{", ".join(sorted(missing))} is not in the sources given for: '
                 f'"{statement.text}"'
             )
+        elif (
+            get_numbers(statement.text)
+            and all(SCENARIO.search(pieces[n - 1].section) for n in numbers)
+            and "scenario" not in statement.text.lower()
+        ):
+            section = pieces[min(numbers) - 1].section
+            problems.append(
+                f'Name the scenario next to its numbers (section "{section}") in: '
+                f'"{statement.text}"'
+            )
     return problems
 
 
 def write_sources(pieces: list[Piece]) -> str:
     return "\n\n".join(
-        f"[Source {number}] {piece.title}, page {piece.page}\n{piece.text}"
+        f"[Source {number}] {piece.title}, page {piece.page}\n"
+        f"Section: {piece.section or 'not known'}\n{piece.text}"
         for number, piece in enumerate(pieces, start=1)
     )
 
@@ -137,7 +156,10 @@ class QAAgent:
 
     def search(self, state: State) -> State:
         results = self.searcher.search(state["question"], limit=PIECES_TO_READ)
-        return {"pieces": [result.piece for result in results], "tries": 0, "problems": []}
+        pieces = self.searcher.add_main_forecast(
+            state["question"], [result.piece for result in results]
+        )
+        return {"pieces": pieces, "tries": 0, "problems": []}
 
     def write(self, state: State) -> State:
         prompt = f"Question: {state['question']}\n\n{write_sources(state['pieces'])}"

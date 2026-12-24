@@ -9,14 +9,17 @@ import pytest
 from energy import ai_service
 from energy.ai_service import SERVICES, SetupError, choose_service, explain, make_client
 from energy.check_answers import find_mistakes
-from energy.qa_agent import NO_ANSWER, NOT_CHECKED, QAAgent, get_numbers
+from energy.qa_agent import NO_ANSWER, NOT_CHECKED, Draft, QAAgent, find_problems, get_numbers
 from energy.questions import ask
 from energy.read_pdfs import Piece
 from energy.search import Result
 
 
-def make_piece(page, text, number=1):
-    return Piece(f"a-p{page}-{number}", "a.pdf", "Outlook 2026", "https://example.com/a.pdf", page, text)
+def make_piece(page, text, number=1, section=""):
+    return Piece(
+        f"a-p{page}-{number}", "a.pdf", "Outlook 2026", "https://example.com/a.pdf",
+        page, section, text,
+    )
 
 
 PIECES = [
@@ -29,6 +32,9 @@ PIECES = [
 class FakeSearcher:
     def search(self, question, limit):
         return [Result(piece, "keyword") for piece in PIECES]
+
+    def add_main_forecast(self, question, pieces):
+        return pieces
 
 
 def draft(*statements, answered=True):
@@ -97,6 +103,17 @@ def test_answer_that_stays_wrong_is_not_shown(make_agent, bad):
     assert len(requests) == 2
 
 
+def test_scenario_must_be_named_next_to_its_numbers():
+    pieces = [make_piece(19, "Demand grows to 297 TWh.", section="2.3.2 High-Demand Scenario")]
+
+    def problems(text):
+        return find_problems(Draft.model_validate_json(draft((text, [1]))), "?", pieces)
+
+    assert "High-Demand Scenario" in problems("Demand grows to 297 TWh.")[0]
+    assert problems("In the high-demand scenario, demand grows to 297 TWh.") == []
+    assert problems("Demand grows.") == []
+
+
 def test_agent_says_when_there_is_no_answer(make_agent):
     agent, _ = make_agent(draft(answered=False))
     assert agent.ask("What is the capital of France?") == (NO_ANSWER, [])
@@ -116,6 +133,13 @@ def test_answer_check_finds_missing_facts_and_pages():
     question = ask("How many EVs?", {("a.pdf", 3)}, "one million|1 million")
     assert find_mistakes(question, "About 1 million.", {("a.pdf", 3)}) == []
     assert len(find_mistakes(question, "Many.", {("a.pdf", 8)})) == 2
+
+
+def test_answer_check_wants_the_main_forecast_first():
+    question = ask("How much growth?", {("a.pdf", 3)}, "65", first="65")
+    places = {("a.pdf", 3)}
+    assert find_mistakes(question, "65 per cent.\nHigh scenario: 92 per cent.", places) == []
+    assert find_mistakes(question, "92 per cent.\nReference scenario: 65 per cent.", places)
 
 
 def test_errors_are_explained_in_simple_words():
