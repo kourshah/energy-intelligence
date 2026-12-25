@@ -1,6 +1,7 @@
 """Tests of the Supervisor, Summarize, Compare and Chart agents. Free: the AI is pretend."""
 
 import json
+import re
 
 import openpyxl
 import pytest
@@ -13,6 +14,7 @@ from energy.compare_agent import (
     REASONS,
     CompareAgent,
     choose_groups,
+    find_growth_reasons,
     find_one_sided_drivers,
     find_wrong_years,
 )
@@ -252,10 +254,17 @@ def test_wrong_reasons_are_sent_back(make_client):
 
 def test_check_finds_wrong_reasons_in_a_plain_comparison():
     question = next(q for q in MORE_QUESTIONS if q.question.startswith("Compare the demand"))
-    good = "2025 outlook: demand grows 75 per cent.\n2026 outlook: demand grows 65 per cent."
+    good = (
+        "2025 outlook: demand grows 75 per cent, driven by data centres.\n"
+        "2026 outlook: demand grows 65 per cent, driven by data centres."
+    )
     assert find_mistakes(question, good, question.places) == []
-    wrong = f"2025 outlook: demand grows 75 per cent.\n{WRONG_REASONS}"
-    assert len(find_mistakes(question, wrong, question.places)) == 1
+    no_reasons = good.replace("65 per cent, driven by data centres", "65 per cent")
+    assert find_mistakes(question, no_reasons, question.places) == [
+        'the "2026" line does not say: data cent'
+    ]
+    mistakes = find_mistakes(question, f"{good}\n{WRONG_REASONS}", question.places)
+    assert len(mistakes) == 1 and "reasons for a lower forecast" in mistakes[0]
 
 
 def test_check_accepts_a_line_that_names_the_reference_scenario():
@@ -272,13 +281,44 @@ def test_check_accepts_a_line_that_names_the_reference_scenario():
 def test_drivers_of_a_high_scenario_alone_are_sent_back():
     def find(*texts):
         statements = draft(*[(text, [1]) for text in texts])
-        return find_one_sided_drivers(Draft.model_validate_json(statements))
+        return find_one_sided_drivers(Draft.model_validate_json(statements), [])
 
     high = "2026 drivers: The high-demand scenario is driven by data centres."
     main = "2026 outlook: Demand growth is driven by electric vehicles."
     assert "main drivers of the 2026 report" in find(high)[0]
     assert find(main, high) == []
     assert find("2026 outlook: The high-demand scenario grows 92 per cent.") == []
+
+
+REASON = " Growth is driven by data centres, electrification and population growth."
+
+
+def test_growth_reasons_are_wanted_for_every_report(make_client):
+    """A real answer gave them for the 2025 forecast and the 2026 high scenario only."""
+    searcher = FakeSearcher()
+    old = make_piece("ieso_apo_2025.pdf", 16, "Demand grows 75 per cent." + REASON)
+    new = make_piece("ieso_apo_2026.pdf", 17, "Demand grows in 2026." + REASON)
+    searcher.search = lambda question, limit, files=None: [
+        Result(p, "keyword") for p in (old, new) if p.file_name in files
+    ]
+    first = ("2025 outlook: demand grows 75 per cent, driven by data centres.", [2])
+    last = ("2026 outlook: demand grows, driven by data centres.", [4])
+    client, requests = make_client(
+        draft(first, ("2026 outlook: demand grows 65 per cent.", [3])), draft(first, last)
+    )
+    reply = CompareAgent(searcher, client, SERVICES["gemini"]).ask(
+        "Compare the demand forecast in the 2025 and 2026 outlooks"
+    )
+    prompts = [request["messages"][1]["content"] for request in requests]
+    sources = [int(n) for n in re.findall(r"source (\d+) for", prompts[0])]
+    assert sources == [2, 4]
+    assert "no drivers for the main forecast of the 2026 report. Source 4" in prompts[1]
+    assert reply.sources == [old, new]
+
+
+def test_reasons_of_one_scenario_are_not_the_main_reasons():
+    text = "The high-demand scenario is driven by data centres, population and electrification."
+    assert find_growth_reasons([make_piece("ieso_apo_2026.pdf", 3, text)]) == {}
 
 
 # --- Chart ---
