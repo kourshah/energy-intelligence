@@ -31,6 +31,28 @@ KINDS = {
     "low-demand": r"\blow[- ](electricity )?demand scenario",
 }
 
+# "Demand grows 65 per cent, driven by ...": the words before and after "driven by".
+CAUSE = re.compile(
+    r"\b(?:driven (?:\w+ )?by|drivers?\b.*?\b(?:are|is|include)|due (?:\w+ )?to|because(?: of)?|"
+    r"(?:attributable|attributed) to|caused by|thanks to|as a result of|reflecting)\b"
+)
+GROWTH = re.compile(r"\b(grow\w*|increas\w+|ris(?:e|es|ing)|drivers?)\b")
+# The statement compares two forecasts, or is about less demand, so these causes are right.
+COMPARED = re.compile(
+    r"\b(lower|less|slower|smaller|weaker|down from|than|compared|modest|"
+    r"moderat\w+|declin\w+|reduc\w+|decreas\w+|temper\w*|offset|slow(?:s|ed|ing)?|limit(?:s|ed|ing)?)\b"
+)
+# After these words a sentence talks about something else.
+TURN = re.compile(
+    r"[;.]|\b(but|while|although|though|despite|whereas|partly|partially|temper\w*|offset)\b"
+)
+# Things that make demand lower. They can never be a reason for growth.
+LESS_DEMAND = re.compile(
+    r"\b((?:lower|less|slower|weaker|reduced)(?: \w+){0,2} "
+    r"(?:electric vehicles?|evs?|econom\w+|population)|energy[- ]efficiency|"
+    r"conservation(?! initiative)|edsm|demand[- ]side management|economic (?:impacts?|uncertaint\w+)|geopolitical|tariffs?)\b"
+)
+
 NO_ANSWER = "I could not find the answer in the reports."
 NOT_CHECKED = (
     "I found pages that may help, but I could not write an answer that matches them. "
@@ -109,6 +131,30 @@ def find_wrong_scenarios(text: str, sources: list[Piece]) -> list[str]:
     ]
 
 
+def has_wrong_reasons(text: str) -> bool:
+    """Does the text give something that lowers demand as a reason for growth?
+
+    The 2026 outlook says its growth is lower than in 2025 "due to a lower electric vehicle
+    forecast". An answer must not turn that into "growth is driven by" it.
+    """
+    text = text.lower()
+    for cause in CAUSE.finditer(text):
+        before = text[: cause.end()]
+        sentence = re.split(r"[;.] ", before)[-1]
+        if not re.match(r"(this|that|it)\b", sentence):  # "This is driven by" needs the rest
+            before = sentence
+        after = TURN.split(text[cause.end() :])[0]
+        if (
+            GROWTH.search(before)
+            and "saving" not in before
+            and not COMPARED.search(before)
+            and "low-demand" not in before
+            and LESS_DEMAND.search(after)
+        ):
+            return True
+    return False
+
+
 def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]:
     """Check that every statement has real sources, that its numbers are in them, and that
     it names the scenario the numbers belong to."""
@@ -126,6 +172,12 @@ def find_problems(draft: Draft, question: str, pieces: list[Piece]) -> list[str]
             problems.append(
                 f"The sources do not name a {kind} scenario. Use the right source, or leave the "
                 f'scenario out, in: "{statement.text}"'
+            )
+        if has_wrong_reasons(statement.text):
+            problems.append(
+                "This gives the reasons for a lower forecast as reasons for growth. Say what "
+                "makes demand grow, or say that the forecast is lower than the last one because "
+                f'of them, or leave the reasons out, in: "{statement.text}"'
             )
         source_text = " ".join(pieces[n - 1].search_text for n in numbers)
         missing = get_numbers(statement.text) - get_numbers(source_text) - get_numbers(question)

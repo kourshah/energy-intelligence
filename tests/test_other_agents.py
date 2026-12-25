@@ -10,6 +10,7 @@ from energy.ai_service import SERVICES
 from energy.chart_agent import CONTRACT_NOTE, NO_CHART, ChartAgent
 from energy.check_answers import find_mistakes
 from energy.compare_agent import (
+    REASONS,
     CompareAgent,
     choose_groups,
     find_one_sided_drivers,
@@ -19,7 +20,7 @@ from energy.documents import EXCEL_FILES, REPORTS
 from energy.excel_tables import Table, read_sheet
 from energy.questions import MORE_QUESTIONS
 from energy.read_pdfs import Piece
-from energy.report_agent import NOT_CHECKED, Draft
+from energy.report_agent import NOT_CHECKED, Draft, has_wrong_reasons
 from energy.search import Result
 from energy.summarize_agent import SummarizeAgent, name_report
 from energy.supervisor import Supervisor, choose_by_words
@@ -165,7 +166,7 @@ def test_compare_reads_every_year_and_searches_without_compare_words(make_client
     reply = CompareAgent(searcher, client, SERVICES["gemini"]).ask(
         "How did demand growth change from 2025 to 2026?"
     )
-    assert searcher.asked == ["demand growth", "demand growth"]
+    assert searcher.asked == ["demand growth", REASONS] * 2
     assert reply.sources == [OLD, NEW]
 
 
@@ -203,10 +204,58 @@ def test_check_finds_the_wrong_reasons_for_growth():
         "2026 outlook: The growth is due to economic impacts and a lower electric vehicle forecast."
     )
     mistakes = find_mistakes(question, wrong, question.places)
-    assert mistakes == [
+    assert mistakes[:2] == [
         'the "2025" line does not say: data cent',
         'the "2026" line does not say: data cent',
     ]
+    assert "reasons for a lower forecast" in mistakes[2]
+
+
+# From a real answer to "Compare the demand forecast in the 2025 and 2026 outlooks".
+WRONG_REASONS = (
+    "2026 outlook: Reference scenario demand reflects 65 per cent growth by 2050, driven by "
+    "economic impacts, a lower electric vehicle forecast, and the success of enhanced energy "
+    "efficiency measures."
+)
+
+
+@pytest.mark.parametrize("text, wrong", [
+    (WRONG_REASONS, True),
+    ("Demand growth in 2026 is due to a lower EV forecast.", True),
+    ("Demand grows 65 per cent. This is driven by a lower electric vehicle forecast.", True),
+    ("2026 outlook: The main drivers are economic impacts and energy efficiency.", True),
+    ("The savings grow, driven by new energy efficiency programs.", False),
+    ("Demand grows 65 per cent, lower than the 75 per cent in the 2025 outlook, due to economic "
+     "impacts and a lower electric vehicle forecast.", False),
+    ("The moderation in demand growth is attributable to geopolitical uncertainties.", False),
+    ("Demand grows 75 per cent, driven by data centres and electric vehicle production.", False),
+    ("Demand growth is driven by data centres, partly offset by energy efficiency.", False),
+    ("Low-demand scenario: demand grows 38 per cent, reflecting lower electric vehicle adoption.",
+     False),
+])
+def test_reasons_for_a_lower_forecast_are_not_reasons_for_growth(text, wrong):
+    assert has_wrong_reasons(text) == wrong
+
+
+def test_wrong_reasons_are_sent_back(make_client):
+    old = ("2025 outlook: demand grows 75 per cent.", [1])
+    client, requests = make_client(
+        draft(old, (WRONG_REASONS.replace("by 2050, ", ""), [3])),
+        draft(old, ("2026 outlook: demand grows 65 per cent.", [3])),
+    )
+    reply = CompareAgent(FakeSearcher(), client, SERVICES["gemini"]).ask(
+        "Compare the demand forecast in the 2025 and 2026 outlooks"
+    )
+    assert "reasons for a lower forecast" in requests[1]["messages"][1]["content"]
+    assert "driven by" not in reply.text
+
+
+def test_check_finds_wrong_reasons_in_a_plain_comparison():
+    question = next(q for q in MORE_QUESTIONS if q.question.startswith("Compare the demand"))
+    good = "2025 outlook: demand grows 75 per cent.\n2026 outlook: demand grows 65 per cent."
+    assert find_mistakes(question, good, question.places) == []
+    wrong = f"2025 outlook: demand grows 75 per cent.\n{WRONG_REASONS}"
+    assert len(find_mistakes(question, wrong, question.places)) == 1
 
 
 def test_check_accepts_a_line_that_names_the_reference_scenario():
