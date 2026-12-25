@@ -40,7 +40,8 @@ GROWTH = re.compile(r"\b(grow\w*|increas\w+|ris(?:e|es|ing)|drivers?)\b")
 # The statement compares two forecasts, or is about less demand, so these causes are right.
 COMPARED = re.compile(
     r"\b(lower|less|slower|smaller|weaker|down from|than|compared|modest|"
-    r"moderat\w+|declin\w+|reduc\w+|decreas\w+|temper\w*|offset|slow(?:s|ed|ing)?|limit(?:s|ed|ing)?)\b"
+    r"moderat\w+|declin\w+|reduc\w+|"
+    r"decreas\w+|temper\w*|offset|slow(?:s|ed|ing)?|limit(?:s|ed|ing)?)\b"
 )
 # After these words a sentence talks about something else.
 TURN = re.compile(
@@ -50,7 +51,8 @@ TURN = re.compile(
 LESS_DEMAND = re.compile(
     r"\b((?:lower|less|slower|weaker|reduced)(?: \w+){0,2} "
     r"(?:electric vehicles?|evs?|econom\w+|population)|energy[- ]efficiency|"
-    r"conservation(?! initiative)|edsm|demand[- ]side management|economic (?:impacts?|uncertaint\w+)|geopolitical|tariffs?)\b"
+    r"conservation(?! initiative)|edsm|demand[- ]side management|"
+    r"economic (?:impacts?|uncertaint\w+)|geopolitical|tariffs?)\b"
 )
 
 NO_ANSWER = "I could not find the answer in the reports."
