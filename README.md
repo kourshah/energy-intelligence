@@ -2,8 +2,7 @@
 
 A chatbot that answers questions from public Ontario energy reports, and shows the document and page for every answer.
 
-**Working now:** search with re-ranking, and five agents: Supervisor, Q&A, Summarize, Compare and Chart.
-**Coming next:** a web app.
+It has a chat app, search with re-ranking, and five agents: Supervisor, Q&A, Summarize, Compare and Chart.
 
 ```
               your question
@@ -113,7 +112,20 @@ On the free tier, Google can use your questions to improve its products, and peo
 3. Create a key on the [API keys page](https://platform.openai.com/api-keys).
 4. In `.env`, paste it after `OPENAI_API_KEY=` and change the first setting to `AI_SERVICE=openai`
 
-## Ask a question
+## Open the app
+
+```powershell
+.venv\Scripts\python -m streamlit run app.py
+```
+
+The app opens in your browser. If it does not, open http://localhost:8501. To stop it, click in the terminal and press **Ctrl+C**.
+
+- Click an example, or type your own question. Each question is answered on its own, so write the full question.
+- Click a source, or a number such as [1], to open the PDF on that page.
+- The app answers 50 questions a day, to keep the cost low. To change this, add a line such as `DAILY_QUESTIONS=20` to `.env` and start the app again. Questions asked in the terminal are not counted.
+- Only your own computer can open the app.
+
+## Ask a question in the terminal
 
 ```powershell
 .venv\Scripts\python -m energy.ask "How much will electricity demand grow by 2050?"

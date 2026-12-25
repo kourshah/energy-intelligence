@@ -13,16 +13,24 @@ from energy.supervisor import Supervisor
 AGENT_NAMES = {"qa": "Q&A", "summarize": "Summarize", "compare": "Compare", "chart": "Chart"}
 
 
+def load_supervisor() -> Supervisor:
+    """Return the Supervisor. If something is missing, raise a SetupError that says what to do."""
+    service = choose_service()
+    client = make_client(service)
+    try:
+        return Supervisor(Searcher(), client, service)
+    except NotFoundError:
+        raise SetupError(
+            "The search index is missing or old. Run this first: python -m energy.build_index"
+        ) from None
+
+
 def start_supervisor() -> Supervisor | None:
     """Return the Supervisor, or print what is missing."""
     try:
-        service = choose_service()
-        return Supervisor(Searcher(), make_client(service), service)
+        return load_supervisor()
     except SetupError as error:
         print(error)
-        return None
-    except NotFoundError:
-        print("The search index is missing or old. Run this first: python -m energy.build_index")
         return None
 
 
