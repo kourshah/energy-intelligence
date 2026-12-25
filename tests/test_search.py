@@ -7,8 +7,8 @@ from fpdf import FPDF
 from energy import documents
 from energy.build_index import save_pieces
 from energy.download import download
-from energy.read_pdfs import OVERLAP, WORDS_PER_PIECE, read_pdf, split_words
-from energy.search import Searcher, get_keywords, join_rankings, named_reports
+from energy.read_pdfs import OVERLAP, WORDS_PER_PIECE, Piece, read_pdf, split_words
+from energy.search import Searcher, get_keywords, join_rankings, look_for_reasons, named_reports, newest_first
 
 PAGES = [
     "Battery storage projects will add 2,500 MW of capacity.",
@@ -169,3 +169,36 @@ def test_web_page_is_not_saved_as_a_pdf(document, monkeypatch):
     with pytest.raises(ValueError):
         download(document)
     assert document.path.read_bytes() == before
+
+
+def test_newest_report_comes_first_if_it_is_almost_as_good():
+    def piece(name):
+        return Piece(name, f"{name}.pdf", "", "", 1, "", "")
+
+    old, plan, new = piece("ieso_apo_2024"), piece("ontario_energy_plan_2025"), piece("ieso_apo_2026")
+    ranking = [old, plan, new]
+    good = {old.id: 5, plan.id: 4, new.id: 3}
+    # The plan has no newer edition, so it keeps its place.
+    assert newest_first(ranking, good) == [new, plan, old]
+    assert newest_first(ranking, good | {new.id: -5}) == ranking
+
+
+def test_search_can_look_in_chosen_files_only(searcher):
+    assert searcher.search("Pickering", files={"other.pdf"}) == []
+    assert searcher.search("Pickering", files={"test.pdf"})[0].piece.page == 4
+
+
+def test_main_forecast_comes_before_a_scenario_that_is_almost_as_good():
+    def piece(name, section):
+        return Piece(name, "ieso_apo_2026.pdf", "", "", 1, section, "")
+
+    high, main = piece("a", "2.3.2 High-Demand Scenario"), piece("b", "2.3 Demand Forecast")
+    assert newest_first([high, main], {"a": 5, "b": 4}) == [main, high]
+    assert newest_first([high, main], {"a": 5, "b": 4}, by_scenario=False) == [high, main]
+    assert newest_first([high, main], {"a": 5, "b": 1}) == [high, main]
+
+
+def test_why_is_searched_as_driven_by():
+    assert look_for_reasons("Why is demand growing?") == "demand growth driven by"
+    assert look_for_reasons("the reasons for demand growth") == "demand growth driven by"
+    assert look_for_reasons("How much storage?") == "How much storage?"
