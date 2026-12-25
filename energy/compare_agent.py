@@ -17,6 +17,12 @@ PIECES_FOR_THINGS = 12
 DEMAND = re.compile(r"((electricity|energy|net|annual) )*demand( (forecasts?|growth))*")
 REASONS = "Why is electricity demand growing?"
 REASON_PIECES_PER_YEAR = 4
+# What the outlooks name as the main causes of growth. A sentence with 3 of them is the full list.
+MAIN_CAUSES = [
+    r"electric[- ]vehicle|\bev\b", r"data cent", r"population", r"electrification",
+    r"industr|econom",
+]
+ONE_SCENARIO = re.compile(r"\b(high|low)[- ](electricity )?demand")
 
 # A report named by its year, such as "2025 outlook" or "2024 APO".
 NAMED_YEAR = re.compile(r"\b(20\d\d) (?:\w+ ){0,2}(?:outlook|apo|report)")
@@ -79,19 +85,47 @@ def find_wrong_years(draft: Draft, pieces: list[Piece]) -> list[str]:
     return problems
 
 
-def find_one_sided_drivers(draft: Draft) -> list[str]:
-    """Find a year with drivers for only a high or low scenario, and not for the main forecast."""
+def find_growth_reasons(pieces: list[Piece]) -> dict[str, int]:
+    """For each year, the number of the first source that says what makes demand grow.
+
+    It must be about the main forecast, so a sentence about one high or low scenario, or about
+    one sector, does not count.
+    """
+    reasons = {}
+    for number, piece in enumerate(pieces, start=1):
+        report = REPORTS.get(piece.file_name)
+        if not report or report.series == "plan" or str(report.year) in reasons:
+            continue
+        for sentence in re.split(r"(?<=\.) (?=[A-Z])", piece.text):
+            _, driven_by, causes = sentence.lower().partition("driven ")
+            count = sum(bool(re.search(cause, causes)) for cause in MAIN_CAUSES)
+            if driven_by and count >= 3 and not ONE_SCENARIO.search(sentence.lower()):
+                reasons[str(report.year)] = number
+                break
+    return reasons
+
+
+def find_one_sided_drivers(draft: Draft, pieces: list[Piece]) -> list[str]:
+    """If the answer says why demand grows, it must do so for the main forecast of every report."""
     main, other = set(), {}
     for statement in draft.statements:
         text = statement.text.lower()
         year = re.match(r"20\d\d", text)
         if not year or not re.search(r"\bdriv(en|ers?)\b", text):
             continue
-        if re.search(r"\b(high|low)[- ]demand", text):
+        if ONE_SCENARIO.search(text):
             other.setdefault(year[0], statement.text)
         else:
             main.add(year[0])
-    return [
+    if not main and not other:
+        return []
+    gaps = [
+        f"The answer has no drivers for the main forecast of the {year} report. Source {number} "
+        f'has them. Add them to the main {year} statement, with "driven by" and source {number}.'
+        for year, number in find_growth_reasons(pieces).items()
+        if year not in main
+    ]
+    return gaps or [
         f'This has the drivers of a high or low scenario only. Give the main drivers of the {year} '
         f'report first, or remove it: "{text}"'
         for year, text in other.items()
@@ -116,8 +150,7 @@ Your job: compare.
 - If you compare two things, write 1 or 2 statements for each thing, from the newest report.
 - If the question asks for reasons or drivers, name the drivers each report gives. Do not leave
   out a big one, such as data centres or electric vehicles, that only one report stresses.
-- If the question does not ask for reasons, leave the drivers out. If you do name them, name
-  what makes demand grow in every report you compare.
+- If you say what makes demand grow in one report, say it for the main forecast of every report.
 - Never set the drivers of a high-demand or low-demand scenario beside the main forecast of
   another report. Use the drivers of the reference scenario, or of all scenarios together.
 - Then write 1 to 3 statements on what is different and what stayed the same. Begin the first
@@ -156,7 +189,16 @@ Your job: compare.
                 reasons = self.searcher.search(REASONS, limit=REASON_PIECES_PER_YEAR, files=files)
                 pieces += [r.piece for r in reasons if r.piece not in pieces]
         titles = "; ".join(d.title for documents in groups.values() for d in documents)
-        return pieces, f"Compare these reports: {titles}."
+        note = f"Compare these reports: {titles}."
+        reasons = find_growth_reasons(pieces)
+        about_reasons = "demand" in topic and re.search(r"reason|why|driv|cause", topic)
+        if reasons and (DEMAND.fullmatch(topic) or about_reasons):
+            places = ", ".join(f"source {number} for {year}" for year, number in reasons.items())
+            note += (
+                f"\nWhat makes demand grow is in: {places}. Give it in the statement about the "
+                'main forecast of each report, with the words "driven by".'
+            )
+        return pieces, note
 
     def find_more_problems(self, draft: Draft, pieces: list[Piece]) -> list[str]:
         return find_wrong_years(draft, pieces)
@@ -168,7 +210,7 @@ Your job: compare.
             f"The {year} sources are not used. Add what they say, if they say something about this."
             for year in unused_years(used, pieces)
         ]
-        return gaps + find_one_sided_drivers(draft)
+        return gaps + find_one_sided_drivers(draft, pieces)
 
     def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
         unused = unused_years(used, pieces)

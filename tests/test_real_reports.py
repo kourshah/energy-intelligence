@@ -9,7 +9,7 @@ import pytest
 from chromadb.errors import NotFoundError
 
 from energy.chart_agent import ChartAgent
-from energy.compare_agent import CompareAgent
+from energy.compare_agent import CompareAgent, find_growth_reasons
 from energy.documents import EXCEL_FILES, INDEX_DIR, REPORTS
 from energy.excel_tables import read_tables
 from energy.qa_agent import PIECES_TO_READ, QAAgent
@@ -113,3 +113,13 @@ def test_agents_read_the_main_reasons_for_growth(searcher):
     ]:
         pieces, _ = agent(searcher, None, None).find_pieces(question)
         assert page in [(piece.file_name, piece.page) for piece in pieces]
+
+
+def test_compare_knows_where_the_main_reasons_are(searcher):
+    question = "How did the demand forecast change from 2024 to 2026?"
+    pieces, note = CompareAgent(searcher, None, None).find_pieces(question)
+    reasons = find_growth_reasons(pieces)
+    assert list(reasons) == ["2024", "2025", "2026"]
+    best = pieces[reasons["2026"] - 1]
+    assert (best.file_name, best.page) == ("ieso_apo_2026.pdf", 17)
+    assert f"source {reasons['2026']} for 2026" in note

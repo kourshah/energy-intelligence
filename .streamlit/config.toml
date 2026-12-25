@@ -1,0 +1,16 @@
+[server]
+# Only this computer can open the app. Without this, others on your Wi-Fi could use your questions.
+address = "localhost"
+# Do not ask for an email address in the terminal at the first start.
+showEmailPrompt = false
+
+[client]
+# Hide the developer buttons, such as "Deploy".
+toolbarMode = "viewer"
+
+[browser]
+# Do not send usage statistics to Streamlit.
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#257de0"
