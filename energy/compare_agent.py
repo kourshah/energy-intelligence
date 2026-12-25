@@ -74,6 +74,26 @@ def find_wrong_years(draft: Draft, pieces: list[Piece]) -> list[str]:
     return problems
 
 
+def find_one_sided_drivers(draft: Draft) -> list[str]:
+    """Find a year with drivers for only a high or low scenario, and not for the main forecast."""
+    main, other = set(), {}
+    for statement in draft.statements:
+        text = statement.text.lower()
+        year = re.match(r"20\d\d", text)
+        if not year or not re.search(r"\bdriv(en|ers?)\b", text):
+            continue
+        if re.search(r"\b(high|low)[- ]demand", text):
+            other.setdefault(year[0], statement.text)
+        else:
+            main.add(year[0])
+    return [
+        f'This has the drivers of a high or low scenario only. Give the main drivers of the {year} '
+        f'report first, or remove it: "{text}"'
+        for year, text in other.items()
+        if year not in main
+    ]
+
+
 def unused_years(used: list[Piece], pieces: list[Piece]) -> list[int]:
     """The years of the outlooks that were read but are not in the answer."""
     def years(some: list[Piece]) -> set[int]:
@@ -91,6 +111,9 @@ Your job: compare.
 - If you compare two things, write 1 or 2 statements for each thing, from the newest report.
 - If the question asks for reasons or drivers, name the drivers each report gives. Do not leave
   out a big one, such as data centres or electric vehicles, that only one report stresses.
+- If the question does not ask for reasons, do not list the drivers of each report.
+- Never set the drivers of a high-demand or low-demand scenario beside the main forecast of
+  another report. Use the drivers of the reference scenario, or of all scenarios together.
 - Then write 1 to 3 statements on what is different and what stayed the same. Begin the first
   one with "What changed:" or "Difference:", and give it sources from both sides.
 - Do not calculate the size of a difference. Give both numbers instead.
@@ -132,10 +155,11 @@ Your job: compare.
     def find_gaps(self, draft: Draft, pieces: list[Piece]) -> list[str]:
         """Every year that is compared should be in the answer."""
         used = [pieces[n - 1] for statement in draft.statements for n in statement.sources]
-        return [
+        gaps = [
             f"The {year} sources are not used. Add what they say, if they say something about this."
             for year in unused_years(used, pieces)
         ]
+        return gaps + find_one_sided_drivers(draft)
 
     def add_ending(self, text: str, used: list[Piece], pieces: list[Piece]) -> str:
         unused = unused_years(used, pieces)

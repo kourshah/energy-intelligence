@@ -5,6 +5,7 @@ Only the newer agents (Summarize, Compare, Chart): python -m energy.check_answer
 This uses your AI key, so it is not part of the normal tests.
 """
 
+import re
 import sys
 import time
 
@@ -33,7 +34,12 @@ def find_mistakes(question: Question, answer: str, places: set[tuple[str, int]])
     if not has_fact(answer.split("\n")[0], question.first):
         mistakes.append(f"not in the first line: {question.first}")
     for start, fact in question.lines:
-        lines = [line for line in answer.split("\n") if line.startswith(start)]
+        # A high or low scenario alone does not show what the main forecast says.
+        lines = [
+            line
+            for line in answer.split("\n")
+            if line.startswith(start) and not re.search("(high|low)[- ]demand", line.lower())
+        ]
         if not any(has_fact(line, fact) for line in lines):
             mistakes.append(f'the "{start}" line does not say: {fact}')
     if not places & question.places:

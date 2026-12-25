@@ -9,7 +9,12 @@ from energy import draw as draw_module
 from energy.ai_service import SERVICES
 from energy.chart_agent import CONTRACT_NOTE, NO_CHART, ChartAgent
 from energy.check_answers import find_mistakes
-from energy.compare_agent import CompareAgent, choose_groups, find_wrong_years
+from energy.compare_agent import (
+    CompareAgent,
+    choose_groups,
+    find_one_sided_drivers,
+    find_wrong_years,
+)
 from energy.documents import EXCEL_FILES, REPORTS
 from energy.excel_tables import Table, read_sheet
 from energy.questions import MORE_QUESTIONS
@@ -199,9 +204,32 @@ def test_check_finds_the_wrong_reasons_for_growth():
     )
     mistakes = find_mistakes(question, wrong, question.places)
     assert mistakes == [
-        'the "2025 outlook" line does not say: data cent',
-        'the "2026 outlook" line does not say: data cent',
+        'the "2025" line does not say: data cent',
+        'the "2026" line does not say: data cent',
     ]
+
+
+def test_check_accepts_a_line_that_names_the_reference_scenario():
+    question = next(q for q in MORE_QUESTIONS if q.lines)
+    start = "2024 outlook: population growth.\n2025 outlook: data centres.\n"
+    assert find_mistakes(
+        question, start + "2026 reference scenario: data centres.", question.places
+    ) == []
+    assert find_mistakes(
+        question, start + "2026 high-demand scenario: data centres.", question.places
+    ) == ['the "2026" line does not say: data cent']
+
+
+def test_drivers_of_a_high_scenario_alone_are_sent_back():
+    def find(*texts):
+        statements = draft(*[(text, [1]) for text in texts])
+        return find_one_sided_drivers(Draft.model_validate_json(statements))
+
+    high = "2026 drivers: The high-demand scenario is driven by data centres."
+    main = "2026 outlook: Demand growth is driven by electric vehicles."
+    assert "main drivers of the 2026 report" in find(high)[0]
+    assert find(main, high) == []
+    assert find("2026 outlook: The high-demand scenario grows 92 per cent.") == []
 
 
 # --- Chart ---
