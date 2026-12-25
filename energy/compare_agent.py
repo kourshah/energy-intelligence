@@ -12,6 +12,11 @@ PIECES_PER_YEAR = 6
 # The summary of a report often says what changed since the last one, so it gets extra places.
 SUMMARY_PIECES_PER_YEAR = 2
 PIECES_FOR_THINGS = 12
+# The answer often says why demand grows, also when nobody asked. So for these topics the agent
+# also reads the pages with the reasons. Else it takes them from a page about something else.
+DEMAND = re.compile(r"((electricity|energy|net|annual) )*demand( (forecasts?|growth))*")
+REASONS = "Why is electricity demand growing?"
+REASON_PIECES_PER_YEAR = 4
 
 # A report named by its year, such as "2025 outlook" or "2024 APO".
 NAMED_YEAR = re.compile(r"\b(20\d\d) (?:\w+ ){0,2}(?:outlook|apo|report)")
@@ -111,7 +116,8 @@ Your job: compare.
 - If you compare two things, write 1 or 2 statements for each thing, from the newest report.
 - If the question asks for reasons or drivers, name the drivers each report gives. Do not leave
   out a big one, such as data centres or electric vehicles, that only one report stresses.
-- If the question does not ask for reasons, do not list the drivers of each report.
+- If the question does not ask for reasons, leave the drivers out. If you do name them, name
+  what makes demand grow in every report you compare.
 - Never set the drivers of a high-demand or low-demand scenario beside the main forecast of
   another report. Use the drivers of the reference scenario, or of all scenarios together.
 - Then write 1 to 3 statements on what is different and what stayed the same. Begin the first
@@ -146,6 +152,9 @@ Your job: compare.
             best = sorted(zip(scores, summary), key=lambda pair: pair[0], reverse=True)
             extra = [piece for _, piece in best[:SUMMARY_PIECES_PER_YEAR] if piece not in found]
             pieces += extra + found
+            if DEMAND.fullmatch(topic):
+                reasons = self.searcher.search(REASONS, limit=REASON_PIECES_PER_YEAR, files=files)
+                pieces += [r.piece for r in reasons if r.piece not in pieces]
         titles = "; ".join(d.title for documents in groups.values() for d in documents)
         return pieces, f"Compare these reports: {titles}."
 

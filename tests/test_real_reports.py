@@ -109,6 +109,7 @@ def test_agents_read_the_main_reasons_for_growth(searcher):
     for agent, question in [
         (QAAgent, "Why is electricity demand growing?"),
         (CompareAgent, "How did the reasons for demand growth change from 2024 to 2026?"),
+        (CompareAgent, "Compare the demand forecast in the 2025 and 2026 outlooks"),
     ]:
         pieces, _ = agent(searcher, None, None).find_pieces(question)
         assert page in [(piece.file_name, piece.page) for piece in pieces]

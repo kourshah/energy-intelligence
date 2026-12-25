@@ -17,6 +17,7 @@ from energy.chart_agent import NO_CHART as NO_CHART_TEXT
 from energy.documents import REPORTS
 from energy.questions import MORE_QUESTIONS, NO_ANSWER, NO_CHART, QUESTIONS, Question
 from energy.report_agent import NO_ANSWER as NO_ANSWER_TEXT
+from energy.report_agent import has_wrong_reasons
 
 
 def has_fact(answer: str, fact: str) -> bool:
@@ -42,6 +43,9 @@ def find_mistakes(question: Question, answer: str, places: set[tuple[str, int]])
         ]
         if not any(has_fact(line, fact) for line in lines):
             mistakes.append(f'the "{start}" line does not say: {fact}')
+    for line in answer.split("\n"):
+        if has_wrong_reasons(line):
+            mistakes.append(f"gives reasons for a lower forecast as reasons for growth: {line}")
     if not places & question.places:
         mistakes.append("the right page is not a source")
     return mistakes
